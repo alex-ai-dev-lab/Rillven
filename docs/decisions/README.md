@@ -6,6 +6,7 @@ ADR that supersedes the old one and leave the old record intact.
 
 Current decisions:
 
+- [ADR-026：原生 HTTPS 入口](026-native-https.md)
 - [ADR-001: Independent RenewAPI versioning](001-versioning.md)
 - [ADR-002: Selective upstream synchronization](002-upstream-sync-policy.md)
 - [ADR-003: Build metadata and release channels](003-build-metadata-release-channels.md)

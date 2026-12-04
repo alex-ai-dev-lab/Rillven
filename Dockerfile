@@ -123,8 +123,10 @@ EOF
 RUN sed -i 's/\r$//' /app/docker-entrypoint.sh
 
 EXPOSE 3000
+COPY --chmod=755 scripts/healthcheck.sh /app/healthcheck.sh
+RUN sed -i 's/\r$//' /app/healthcheck.sh
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD curl -fsS "http://127.0.0.1:${PORT:-3000}/api/status" >/dev/null || exit 1
+  CMD /app/healthcheck.sh >/dev/null || exit 1
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]
 CMD ["/app/rillven", "--log-dir", "/app/logs"]

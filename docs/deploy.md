@@ -29,6 +29,62 @@ docker compose -f compose.yaml ps
 `docker-compose.yml` 是单服务兼容入口，仍随 Release 提供；选择一个文件后
 始终通过 `-f` 使用同一份配置。
 
+## 原生 HTTPS
+
+设置 `TLS_CERT_FILE` 和 `TLS_KEY_FILE` 后，主服务使用 Go 标准库在原 `PORT`
+上提供 HTTPS。两者均为空时继续使用 HTTP；只配置一项、文件不可读、PEM 错误
+或证书与私钥不匹配时会明确报错并以非零状态退出。证书在进程启动时加载。
+
+保留公网 `https://router.108848.xyz:1443` 的 `.env` 示例：
+
+```dotenv
+RILLVEN_HOST_PORT=1443
+PORT=3000
+TLS_CERT_FILE=/etc/rillven/tls/fullchain.pem
+TLS_KEY_FILE=/etc/rillven/tls/privkey.pem
+TLS_HEALTHCHECK_HOST=router.108848.xyz
+```
+
+在现有配置旁保存 `compose.https.yaml`，与原 Compose 文件一同使用：
+
+```yaml
+services:
+  new-api:
+    volumes:
+      - /etc/ssl/router.108848.xyz:/etc/rillven/tls:ro
+    environment:
+      TRUSTED_PROXIES: ""
+```
+
+```bash
+docker compose -f compose.yaml -f compose.https.yaml up -d
+docker compose -f compose.yaml -f compose.https.yaml ps
+```
+
+该示例映射宿主机 `1443` 到容器 `3000`，证书目录只读挂载。容器运行身份
+`PUID`/`PGID` 必须能够遍历目录并读取证书及私钥；保持私钥的最小读取权限。
+挂载目录可以跟随续期程序的原子文件替换；若使用跨目录符号链接，还需只读挂载
+链接指向的目录。`TLS_HEALTHCHECK_HOST` 必须在证书 SAN 中，健康检查使用
+`--cacert` 验证证书并固定连接容器本机，不依赖公网 DNS 或代理。
+
+原生 HTTPS 默认使用 Secure 会话 Cookie，现有 `COOKIE_SECURE` 显式覆盖仍有效。
+系统设置中的服务器地址仍应填写完整公网 URL（包括 `:1443`），OAuth/支付回调
+使用该地址。HTTP 不会自动跳转到 HTTPS；同一业务端口只提供一种协议。
+
+`TRUSTED_PROXIES` 未设置时保持既有 Gin 代理信任行为。直连公网应按示例显式
+置空，以使用 TCP 对端地址并忽略伪造的 `X-Forwarded-For` / `X-Real-IP`。
+反向代理部署可以显式填写真实代理 IP/CIDR 的逗号分隔列表；不要填写所有地址。
+该配置需在 Compose `environment` 中声明，错误的 IP/CIDR 会阻止启动。
+
+证书续期完成后重启应用加载新证书：
+
+```bash
+docker compose -f compose.yaml -f compose.https.yaml restart new-api
+```
+
+重启会执行既有优雅退出流程；停止宽限期应覆盖 `SHUTDOWN_TIMEOUT_SECONDS`
+和需要排空的请求时间。迁移 Caddy 前还需核对[入口行为差异](reverse-proxy.md#切换到原生-https)。
+
 ## 已有安装升级
 
 改名升级沿用部署目录与 Compose 项目名；不要为更名另建数据目录。

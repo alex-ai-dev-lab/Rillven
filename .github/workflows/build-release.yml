@@ -207,6 +207,8 @@ jobs:
           mapfile -t go_packages < "$package_file"
           printf 'Verifying %s tracked Go package directories.\n' "${#go_packages[@]}"
           go test -count=1 "${go_packages[@]}"
+          go test -race -count=1 -run 'TestLoadServerTLSConfig|TestSessionCookieSecure|TestConfigureTrustedProxies|TestListenAndServeHTTPAndHTTPSGracefulShutdown' .
+          go test -race -count=1 -run '^TestHTTPS' ./controller
           go test -race -count=1 -run 'TestObservedCapability|TestManualUnknownFallsBack|TestChannelMatchesResponsesRequirement|TestPlanResponsesExecution|TestResponsesCompactionProbeModels' ./service ./controller
           go test -race -count=1 ./relay/channel ./relay/channel/baidu ./relay/channel/openai ./relay/channel/claude ./relay/channel/gemini ./relay/channel/codex
           go vet "${go_packages[@]}"

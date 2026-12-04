@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 新增可配置的原生 HTTPS，在原业务端口加载证书和私钥；完善 Secure Cookie、证书验证健康检查、显式代理信任配置及历史静态分包目录支持。
 - 新增 per_account 共享订阅账号身份和逐 grant 加密凭据 vault；同账号跨渠道/凭据轮转保持安装身份，成员会话独立，保留旧模式兼容。
 - 将固定官方 Codex 的 model-facing ID 生成逻辑适配到 Go，持久保存 UUIDv7 关联和模型窗口分配；统一实际 HTTP/原生 WS/compact/维护出站身份。
 - 新增默认 Codex 额度窗口、共享 probe/半开准入、耗尽账号过滤及 multi-key 选号；禁用凭据不参与刷新，迟到结果不能覆盖新额度或 credential。

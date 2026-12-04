@@ -1,6 +1,42 @@
 package router
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func TestWebAssetsDirectoryServesHistoricalChunks(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"static/old.js", "assets/old.css", "api/secret.json", "private.txt"} {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0755))
+		require.NoError(t, os.WriteFile(file, []byte("historical asset"), 0600))
+	}
+	t.Setenv("WEB_ASSETS_DIR", dir)
+	engine := gin.New()
+	SetWebRouter(engine, ThemeAssets{DefaultIndexPage: []byte("index page")})
+	for _, name := range []string{"/static/old.js", "/assets/old.css"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, httptest.NewRequest(method, name, nil))
+			require.Equal(t, http.StatusOK, response.Code, name)
+			if method == http.MethodGet {
+				require.Equal(t, "historical asset", response.Body.String())
+			}
+		}
+	}
+	for _, name := range []string{"/api/secret.json", "/private.txt"} {
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, name, nil))
+		require.NotContains(t, response.Body.String(), "historical asset")
+	}
+}
 
 func TestIsWebStaticAssetPath(t *testing.T) {
 	t.Parallel()

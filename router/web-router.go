@@ -3,6 +3,7 @@ package router
 import (
 	"embed"
 	"net/http"
+	"os"
 	"path"
 	"strings"
 
@@ -50,6 +51,14 @@ func SetWebRouter(router *gin.Engine, assets ThemeAssets) {
 	router.Use(webRateLimitMiddleware())
 	router.Use(middleware.Cache())
 	router.Use(static.Serve("/", defaultFS))
+	if dir := os.Getenv("WEB_ASSETS_DIR"); dir != "" {
+		serveAssets := static.Serve("/", static.LocalFile(dir, false))
+		router.Use(func(c *gin.Context) {
+			if strings.HasPrefix(c.Request.URL.Path, "/static/") || strings.HasPrefix(c.Request.URL.Path, "/assets/") {
+				serveAssets(c)
+			}
+		})
+	}
 	router.NoRoute(func(c *gin.Context) {
 		c.Set(middleware.RouteTagKey, "web")
 		if strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") || strings.HasPrefix(c.Request.RequestURI, "/assets") {

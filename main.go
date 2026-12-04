@@ -74,6 +74,11 @@ func main() {
 		common.FatalLog("failed to initialize resources: " + err.Error())
 		return
 	}
+	serverTLSConfig, err := loadServerTLSConfig(os.Getenv("TLS_CERT_FILE"), os.Getenv("TLS_KEY_FILE"))
+	if err != nil {
+		common.FatalLog("failed to configure HTTPS: " + err.Error())
+		return
+	}
 
 	common.SysLog("Rillven " + common.Version + " started")
 	if os.Getenv("GIN_MODE") != "debug" {
@@ -217,6 +222,12 @@ func main() {
 
 	// Initialize HTTP server
 	server := gin.New()
+	if proxies, configured := os.LookupEnv("TRUSTED_PROXIES"); configured {
+		if err := configureTrustedProxies(server, proxies); err != nil {
+			common.FatalLog("invalid TRUSTED_PROXIES: " + err.Error())
+			return
+		}
+	}
 	server.Use(gin.CustomRecovery(func(c *gin.Context, err any) {
 		common.SysLog(fmt.Sprintf("panic detected: %v", err))
 		middleware.WritePanicResponse(c)
@@ -234,11 +245,8 @@ func main() {
 			"set a strong random value (e.g. `openssl rand -hex 32`) before starting")
 	}
 	store := cookie.NewStore([]byte(common.SessionSecret))
-	// 依据对外地址协议决定是否仅 HTTPS 下发 Cookie；可用 COOKIE_SECURE 显式覆盖
-	secureCookie := strings.HasPrefix(strings.ToLower(system_setting.ServerAddress), "https")
-	if v := os.Getenv("COOKIE_SECURE"); v != "" {
-		secureCookie = v == "true"
-	}
+	// Native TLS and the public server address both enable Secure cookies by default.
+	secureCookie := sessionCookieSecure(serverTLSConfig != nil, system_setting.ServerAddress, os.Getenv("COOKIE_SECURE"))
 	store.Options(sessions.Options{
 		Path:     "/",
 		MaxAge:   2592000, // 30 days
@@ -262,15 +270,20 @@ func main() {
 	}
 
 	// Log startup success message
-	common.LogStartupSuccess(startTime, port)
+	scheme := "http"
+	if serverTLSConfig != nil {
+		scheme = "https"
+	}
+	common.LogStartupSuccess(startTime, port, scheme)
 
 	srv := &http.Server{
-		Addr:    ":" + port,
-		Handler: server,
+		Addr:      ":" + port,
+		Handler:   server,
+		TLSConfig: serverTLSConfig,
 	}
 	serverErr := make(chan error, 1)
 	go func() {
-		serverErr <- srv.ListenAndServe()
+		serverErr <- listenAndServe(srv)
 	}()
 
 	select {

@@ -2,6 +2,13 @@
 
 更新日期：2026-11-16。源码状态以 Git 提交和工作树改动为准，生产镜像与验收范围以对应部署归档为准。
 
+## 原生 HTTPS（实现与部署验证中）
+
+主业务端口支持 `TLS_CERT_FILE` / `TLS_KEY_FILE`，成对加载证书；原生 HTTPS
+默认 Secure Cookie，容器健康检查验证证书。提供显式代理信任和历史分包目录
+配置，沿用既有业务和退出流程。实现、发布及生产验收状态见
+[任务](../tasks/active/2026-12-native-https.md)、[ADR-026](decisions/026-native-https.md)。
+
 ## 共享订阅账号池（源码镜像已部署，真实账号池灰度待验收）
 
 在 main 基线 `98a4992` 上加入 per_account canonical 身份、逐 grant 加密 vault、
