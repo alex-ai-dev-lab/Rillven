@@ -36,12 +36,13 @@ reverse_proxy 127.0.0.1:3023 {
 认证、SSE 刷新、请求取消和优雅退出；`ReadTimeout` / `WriteTimeout` 继续为 0，
 不会新增整段响应期限。Responses WebSocket 和 Realtime 使用同一 HTTPS
 端口进行 WSS 升级。现有代理部署可以继续保留。
+原生入口提供 HTTP/1.1 和 HTTP/2；使用过 Caddy HTTP/3 的浏览器会使用支持的协议重新连接。
 
 现有 `:1443` Caddy 配置与应用行为的对应关系：
 
 | Caddy 行为 | 原生入口行为与迁移要求 |
 | --- | --- |
-| `GET/HEAD /v1`、`/v1/` 返回 200 探测 JSON | 这些地址不是应用的业务路由，原生返回 404；健康探测改用 `GET /healthz` 或 `/api/status`。 |
+| `GET/HEAD /v1`、`/v1/` 返回 200 探测 JSON | 这些地址不是应用的探测路由：`/v1` 返回 404；`GET /v1/` 由既有路由重定向到 `/v1` 后返回 404，`HEAD /v1/` 返回 404。健康探测改用 `GET /healthz` 或 `/api/status`。 |
 | `/v1/v1/*` 去掉一次 `/v1` | 应用不修正重复前缀，返回 404；客户端 base URL 使用 `https://router.108848.xyz:1443/v1`，请求路径避免再次添加 `/v1`。 |
 | `flush_interval -1`、上游读写超时 0、`read_body_idle -1s` | 应用流式处理已有刷新和请求取消；原生入口没有该 Caddy 请求体期限包装，保留现有应用超时设置。 |
 | `stream_close_delay 5m` | 属于 Caddy reload 连接保护；原生进程重启通过现有 `http.Server.Shutdown` 和 Responses WebSocket 清退处理，部署时先切新连接再排空旧实例。 |
