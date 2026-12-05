@@ -79,6 +79,89 @@ func ExtendWriteDeadline(c *gin.Context) {
 	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(streamWriteTimeout))
 }
 
+// streamIdleReader times only reads from the upstream. The separate first
+// semantic timer governs the stream until the handler sees its first output.
+type streamIdleReader struct {
+	reader  io.Reader
+	timeout time.Duration
+	expired chan struct{}
+
+	mu       sync.Mutex
+	timer    *time.Timer
+	deadline time.Time
+	enabled  bool
+	reading  bool
+	stopped  bool
+}
+
+func (r *streamIdleReader) armLocked() {
+	r.deadline = time.Now().Add(r.timeout)
+	if r.timer != nil {
+		r.timer.Reset(r.timeout)
+		return
+	}
+	r.timer = time.AfterFunc(r.timeout, r.expire)
+}
+
+func (r *streamIdleReader) expire() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped || !r.reading {
+		return
+	}
+	// A callback queued before a newer read started has the old deadline.
+	if remaining := time.Until(r.deadline); remaining > 0 {
+		r.timer.Reset(remaining)
+		return
+	}
+	r.stopped = true
+	close(r.expired)
+}
+
+func (r *streamIdleReader) enable() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.enabled = true
+	if r.reading && !r.stopped {
+		r.armLocked()
+	}
+}
+
+func (r *streamIdleReader) stop() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = true
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+}
+
+func (r *streamIdleReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return r.reader.Read(p)
+	}
+	r.mu.Lock()
+	if !r.reading {
+		r.reading = true
+		if r.enabled && !r.stopped {
+			r.armLocked()
+		}
+	}
+	r.mu.Unlock()
+	n, err := r.reader.Read(p)
+	if n == 0 && err == nil {
+		// An empty read is still waiting for data and must not renew the deadline.
+		return n, err
+	}
+	r.mu.Lock()
+	r.reading = false
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	r.mu.Unlock()
+	return n, err
+}
+
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
 	if c == nil || resp == nil || resp.Body == nil || info == nil || dataHandler == nil {
 		return
@@ -102,15 +185,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	abortCh := make(chan struct{})
 	handlerDone := make(chan struct{})
 	dataChan := make(chan string, 10)
-	streamTimer := time.NewTimer(streamingTimeout)
-	streamTimer.Stop()
-	streamActivity := make(chan struct{}, 1)
-	notifyActivity := func() {
-		select {
-		case streamActivity <- struct{}{}:
-		default:
-		}
-	}
+	upstream := &streamIdleReader{reader: resp.Body, timeout: streamingTimeout, expired: make(chan struct{})}
 	firstByteTimer := time.NewTimer(firstByteTimeout)
 	var pingTicker *time.Ticker
 	var writeMutex sync.Mutex
@@ -126,7 +201,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		}
 	}
 	pooledBuf := ssepool.Get()
-	scanner := bufio.NewScanner(resp.Body)
+	scanner := bufio.NewScanner(upstream)
 	scanner.Buffer(pooledBuf[:], getScannerBufferSize())
 	scanner.Split(bufio.ScanLines)
 
@@ -137,13 +212,8 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		cleanupOnce.Do(func() {
 			cancel()
 			abort()
+			upstream.stop()
 			_ = resp.Body.Close()
-			if !streamTimer.Stop() {
-				select {
-				case <-streamTimer.C:
-				default:
-				}
-			}
 			if !firstByteTimer.Stop() {
 				select {
 				case <-firstByteTimer.C:
@@ -245,7 +315,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 					return
 				}
 				sr.reset()
-				if _, staged := c.Writer.(*streamStagingWriter); staged && !relaycommon.ClassifyStreamPayload(data).Valid {
+				if _, staged := c.Writer.(*streamStagingWriter); staged && !gjson.Valid(data) {
 					sr.Invalid(fmt.Errorf("malformed upstream SSE"))
 					sr.Stop(fmt.Errorf("malformed upstream SSE"))
 					abort()
@@ -256,13 +326,15 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				info.ObserveResponseModelJSON(data)
 				dataHandler(data, sr)
 				writeMutex.Unlock()
-				semantic := relaycommon.ClassifyStreamPayload(data).Semantic
+				var semantic bool
 				if staged, ok := c.Writer.(*streamStagingWriter); ok {
 					semantic = staged.state.Load() == 1
+				} else {
+					semantic = relaycommon.ClassifyStreamPayload(data).Semantic
 				}
 				if semantic && firstResponseObserved.CompareAndSwap(false, true) {
 					firstByteTimer.Stop()
-					notifyActivity()
+					upstream.enable()
 					info.SetFirstResponseTime()
 				}
 				if sr.IsStopped() {
@@ -299,8 +371,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				return false
 			default:
 			}
-			notifyActivity()
-			logger.LogDebug(c, "stream scanner data: %s", line)
+			logger.LogDebug(c, "stream scanner line received (%d bytes)", len(line))
 			return true
 		})
 		for frames.Scan() {
@@ -346,18 +417,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		select {
 		case <-handlerDone:
 		case <-abortCh:
-		case <-streamActivity:
-			if firstResponseObserved.Load() {
-				if !streamTimer.Stop() {
-					select {
-					case <-streamTimer.C:
-					default:
-					}
-				}
-				streamTimer.Reset(streamingTimeout)
-			}
-			continue
-		case <-streamTimer.C:
+		case <-upstream.expired:
 			info.StreamStatus.SetTransportEnd(relaycommon.StreamEndReasonTimeout, nil)
 		case <-firstByteTimer.C:
 			if firstResponseObserved.Load() {

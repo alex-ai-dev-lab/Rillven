@@ -50,7 +50,7 @@ func TestOpenaiImageStreamHandlerWrapsJSONAndReturnsErrorsBeforeWrite(t *testing
 	t.Run("json fallback", func(t *testing.T) {
 		c, recorder := newImageStreamTestContext()
 		body := `{"created":1710000000,"data":[{"b64_json":"final"}],"usage":{"input_tokens":3,"output_tokens":4}}`
-		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": []string{"application/json"}}}
+		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": []string{`application/json; name="text/event-stream"`}}}
 		info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, IsStream: true}
 		usage, relayErr := OpenaiImageStreamHandler(c, info, resp)
 		require.Nil(t, relayErr)

@@ -941,27 +941,29 @@ func prepareClaudeStreamResponseProof(claudeResponse *dto.ClaudeResponse, data s
 }
 
 func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
-	if claudeInfo.Usage.PromptTokens == 0 {
-		//上游出错
-	}
-	if claudeInfo.Usage.CompletionTokens == 0 || !claudeInfo.Done {
+	usage := claudeInfo.Usage
+	// Claude reports ordinary input separately from cached input. A cached
+	// prompt can have zero ordinary input and still have complete usage.
+	needsFallback := usage.CompletionTokens == 0 || !claudeInfo.Done
+	missingInput := needsFallback && usage.PromptTokens == 0 && usage.PromptTokensDetails.CachedTokens == 0 &&
+		cacheCreationTokensForOpenAIUsage(usage) == 0
+	estimateOutput := needsFallback && claudeInfo.ResponseText.Len() > 0
+	if missingInput || estimateOutput {
 		if common.DebugEnabled {
 			common.SysLog("claude response usage is not complete, maybe upstream error")
 		}
-		// 只补缺失字段，不整份覆盖——保留 message_start 已拿到的 cache 字段
 		fallback := service.ResponseText2Usage(c, claudeInfo.ResponseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		if claudeInfo.Usage.CompletionTokens == 0 ||
-			(!claudeInfo.Done && fallback.CompletionTokens > claudeInfo.Usage.CompletionTokens) {
-			claudeInfo.Usage.CompletionTokens = fallback.CompletionTokens
+		// An interrupted AWS event stream can only have provided a partial
+		// output count. Keep the larger count from the provider or the text.
+		if estimateOutput && fallback.CompletionTokens > usage.CompletionTokens {
+			usage.CompletionTokens = fallback.CompletionTokens
 		}
-		if claudeInfo.Usage.PromptTokens == 0 {
-			claudeInfo.Usage.PromptTokens = fallback.PromptTokens
+		if missingInput {
+			usage.PromptTokens = fallback.PromptTokens
 		}
-		claudeInfo.Usage.TotalTokens = claudeInfo.Usage.PromptTokens + claudeInfo.Usage.CompletionTokens
 	}
-	if claudeInfo.Usage != nil {
-		claudeInfo.Usage.UsageSemantic = "anthropic"
-	}
+	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	usage.UsageSemantic = "anthropic"
 
 	if info.RelayFormat == types.RelayFormatClaude {
 		//
@@ -1184,6 +1186,12 @@ func buildClaudeAggregatedResponse(info *ClaudeResponseInfo) dto.ClaudeResponse 
 				CacheCreationInputTokens:    info.Usage.PromptTokensDetails.CachedCreationTokens,
 				ClaudeCacheCreation5mTokens: info.Usage.ClaudeCacheCreation5mTokens,
 				ClaudeCacheCreation1hTokens: info.Usage.ClaudeCacheCreation1hTokens,
+			}
+			if info.Usage.ClaudeCacheCreation5mTokens > 0 || info.Usage.ClaudeCacheCreation1hTokens > 0 {
+				resp.Usage.CacheCreation = &dto.ClaudeCacheCreationUsage{
+					Ephemeral5mInputTokens: info.Usage.ClaudeCacheCreation5mTokens,
+					Ephemeral1hInputTokens: info.Usage.ClaudeCacheCreation1hTokens,
+				}
 			}
 		}
 	}

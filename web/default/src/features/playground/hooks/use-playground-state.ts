@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { DEFAULT_CONFIG, DEFAULT_PARAMETER_ENABLED } from '../constants'
 import {
   loadConfig,
@@ -37,35 +37,61 @@ import type {
 /**
  * Main state management hook for playground
  */
-export function usePlaygroundState() {
+export function usePlaygroundState(
+  userId: number,
+  isCurrentSession: () => boolean
+) {
   // Load initial state from localStorage
   const [config, setConfig] = useState<PlaygroundConfig>(() => {
-    const savedConfig = loadConfig()
+    const savedConfig = loadConfig(userId)
     return { ...DEFAULT_CONFIG, ...savedConfig }
   })
 
   const [parameterEnabled, setParameterEnabled] = useState<ParameterEnabled>(
     () => {
-      const saved = loadParameterEnabled()
+      const saved = loadParameterEnabled(userId)
       return { ...DEFAULT_PARAMETER_ENABLED, ...saved }
     }
   )
 
   const [messages, setMessages] = useState<Message[]>(() => {
-    return loadMessages() || []
+    return loadMessages(userId) || []
   })
 
   const [models, setModels] = useState<ModelOption[]>([])
   const [groups, setGroups] = useState<GroupOption[]>([])
+  const saved = useRef({ config, parameterEnabled, messages })
+
+  useEffect(() => {
+    if (isCurrentSession() && config !== saved.current.config) {
+      saveConfig(userId, config)
+      saved.current.config = config
+    }
+  }, [config, isCurrentSession, userId])
+
+  useEffect(() => {
+    if (
+      isCurrentSession() &&
+      parameterEnabled !== saved.current.parameterEnabled
+    ) {
+      saveParameterEnabled(userId, parameterEnabled)
+      saved.current.parameterEnabled = parameterEnabled
+    }
+  }, [parameterEnabled, isCurrentSession, userId])
+
+  useEffect(() => {
+    if (isCurrentSession() && messages !== saved.current.messages) {
+      saveMessages(userId, messages)
+      saved.current.messages = messages
+    }
+  }, [messages, isCurrentSession, userId])
 
   // Update config with automatic save
   const updateConfig = useCallback(
     <K extends keyof PlaygroundConfig>(key: K, value: PlaygroundConfig[K]) => {
-      setConfig((prev) => {
-        const updated = { ...prev, [key]: value }
-        saveConfig(updated)
-        return updated
-      })
+      setConfig((prev) =>
+        prev[key] === value ? prev : { ...prev, [key]: value }
+      )
     },
     []
   )
@@ -73,39 +99,20 @@ export function usePlaygroundState() {
   // Update parameter enabled with automatic save
   const updateParameterEnabled = useCallback(
     (key: keyof ParameterEnabled, value: boolean) => {
-      setParameterEnabled((prev) => {
-        const updated = { ...prev, [key]: value }
-        saveParameterEnabled(updated)
-        return updated
-      })
+      setParameterEnabled((prev) => ({ ...prev, [key]: value }))
     },
     []
   )
 
   // Update messages with automatic save
-  const updateMessages = useCallback(
-    (updater: Message[] | ((prev: Message[]) => Message[])) => {
-      setMessages((prev) => {
-        const newMessages =
-          typeof updater === 'function' ? updater(prev) : updater
-        saveMessages(newMessages)
-        return newMessages
-      })
-    },
-    []
-  )
-
-  // Clear all messages
   const clearMessages = useCallback(() => {
-    updateMessages([])
-  }, [updateMessages])
+    setMessages([])
+  }, [])
 
   // Reset config to defaults
   const resetConfig = useCallback(() => {
     setConfig(DEFAULT_CONFIG)
     setParameterEnabled(DEFAULT_PARAMETER_ENABLED)
-    saveConfig(DEFAULT_CONFIG)
-    saveParameterEnabled(DEFAULT_PARAMETER_ENABLED)
   }, [])
 
   return {
@@ -123,7 +130,7 @@ export function usePlaygroundState() {
     // Actions
     updateConfig,
     updateParameterEnabled,
-    updateMessages,
+    updateMessages: setMessages,
     clearMessages,
     resetConfig,
   }

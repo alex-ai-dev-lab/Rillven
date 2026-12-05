@@ -32,6 +32,7 @@ declare module 'axios' {
     skipErrorHandler?: boolean
     disableDuplicate?: boolean
     accountScope?: string
+    expectedUserId?: number
     timeoutClass?: 'interactive' | 'background' | 'export' | 'upload'
   }
 }
@@ -85,7 +86,7 @@ api.get = ((url: string, config: ApiRequestConfig = {}) => {
   if (disableDuplicate || config.signal) return originalGet(url, config)
 
   const params = config.params ? JSON.stringify(config.params) : '{}'
-  const key = `${getAccountScope()}:${url}?${params}`
+  const key = `${config.accountScope}:${config.expectedUserId ?? ''}:${url}?${params}`
 
   // Return existing in-flight request if available
   const inFlightRequest = inFlightGet.get(key)
@@ -188,12 +189,12 @@ function getUserId(): string | null {
 /**
  * Get common request headers (for both axios and SSE requests)
  */
-export function getCommonHeaders(): Record<string, string> {
+export function getCommonHeaders(userId?: number): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   }
 
-  const uid = getUserId()
+  const uid = userId === undefined ? getUserId() : String(userId)
   if (uid) {
     headers['New-Api-User'] = uid
   }
@@ -224,9 +225,17 @@ api.interceptors.request.use((config) => {
   config.accountScope = getAccountScope()
   config.headers.set('Accept-Language', toIntlLocale(i18next.language) ?? 'en')
   const uid = getUserId()
-  if (uid) {
-    // Custom header for user identification
-    ;(config.headers as Record<string, string>)['New-Api-User'] = uid
+  const expectedId = config.expectedUserId
+  if (expectedId !== undefined) {
+    if (
+      useAuthStore.getState().auth.user?.id !== expectedId ||
+      (uid !== null && uid !== String(expectedId))
+    ) {
+      throw new axios.CanceledError('Account changed')
+    }
+    config.headers.set('New-Api-User', String(expectedId))
+  } else if (uid) {
+    config.headers.set('New-Api-User', uid)
   }
   return config
 })

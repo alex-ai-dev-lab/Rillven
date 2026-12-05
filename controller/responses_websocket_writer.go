@@ -64,7 +64,7 @@ func (w *responsesWSWriter) Write(data []byte) (int, error) {
 		return 0, w.err
 	}
 	w.WriteHeader(http.StatusOK)
-	if !strings.HasPrefix(w.header.Get("Content-Type"), "text/event-stream") {
+	if !helper.IsEventStreamContentType(w.header.Get("Content-Type")) {
 		if w.body.Len()+len(data) > 1<<20 {
 			w.err = errResponsesWSProtocol
 			return 0, w.err

@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -59,6 +61,54 @@ func TestListModelsSupportsOpenAIAndGeminiAuthentication(t *testing.T) {
 			require.NotContains(t, payload, "error")
 		})
 	}
+}
+
+func TestAnthropicListModelsCursors(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	before := operation_setting.SelfUseModeEnabled
+	operation_setting.SelfUseModeEnabled = true
+	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = before })
+
+	user := model.User{Username: "anthropic-models-user", Status: common.UserStatusEnabled, Group: "default", Quota: 100}
+	require.NoError(t, model.DB.Create(&user).Error)
+	require.NoError(t, model.DB.Create(&model.Token{
+		UserId: user.Id, Key: "anthropicmodelstestkey", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true,
+	}).Error)
+	engine := gin.New()
+	SetRelayRouter(engine)
+	listModels := func(t *testing.T) string {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		request.Header.Set("x-api-key", "anthropicmodelstestkey")
+		request.Header.Set("anthropic-version", "2023-06-01")
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		return response.Body.String()
+	}
+
+	t.Run("empty", func(t *testing.T) {
+		require.JSONEq(t, `{"data":[],"first_id":null,"has_more":false,"last_id":null}`, listModels(t))
+	})
+	t.Run("nonempty", func(t *testing.T) {
+		require.NoError(t, model.DB.AutoMigrate(&model.Channel{}))
+		require.NoError(t, model.DB.Create(&[]model.Ability{
+			{Group: "default", Model: "test-claude-a", ChannelId: 1, Enabled: true},
+			{Group: "default", Model: "test-claude-b", ChannelId: 1, Enabled: true},
+		}).Error)
+		var page struct {
+			Data    []dto.AnthropicModel `json:"data"`
+			FirstID string               `json:"first_id"`
+			LastID  string               `json:"last_id"`
+			HasMore bool                 `json:"has_more"`
+		}
+		require.NoError(t, common.UnmarshalJsonStr(listModels(t), &page))
+		require.Len(t, page.Data, 2)
+		require.ElementsMatch(t, []string{"test-claude-a", "test-claude-b"}, []string{page.Data[0].ID, page.Data[1].ID})
+		require.Equal(t, page.Data[0].ID, page.FirstID)
+		require.Equal(t, page.Data[1].ID, page.LastID)
+		require.False(t, page.HasMore)
+	})
 }
 
 func setupRelayRouterTestDB(t *testing.T) {

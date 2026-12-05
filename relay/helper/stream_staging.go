@@ -75,7 +75,8 @@ func (w *streamStagingWriter) Write(p []byte) (int, error) {
 	if w.state.Load() == 2 {
 		return 0, errFirstSemanticTimeout
 	}
-	if w.observationOnly && !strings.HasPrefix(w.header.Get("Content-Type"), "text/event-stream") {
+	isEventStream := IsEventStreamContentType(w.header.Get("Content-Type"))
+	if w.observationOnly && !isEventStream {
 		// Shadow copies only bounded bytes while preserving normal JSON delivery.
 		if !w.observationDropped {
 			if err := w.accountBuffer(w.staged.Len() + len(p)); err != nil {
@@ -97,7 +98,7 @@ func (w *streamStagingWriter) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = w.accountBuffer(w.staged.Len() + len(w.pending)) }()
-	if !strings.HasPrefix(w.header.Get("Content-Type"), "text/event-stream") {
+	if !isEventStream {
 		if w.staged.Len()+len(p) > w.bufferLimit {
 			w.err = types.NewResponseBufferUnavailable()
 			return 0, w.err
@@ -236,7 +237,7 @@ func (w *streamStagingWriter) validate() *types.NewAPIError {
 		}
 		return types.NewOpenAIError(w.err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	}
-	if !strings.HasPrefix(w.header.Get("Content-Type"), "text/event-stream") {
+	if !IsEventStreamContentType(w.header.Get("Content-Type")) {
 		if w.observationOnly {
 			if !w.jsonObserved && !w.observationDropped {
 				_, _ = w.info.Conversation.ObserveResponse(w.staged.Bytes(), false)

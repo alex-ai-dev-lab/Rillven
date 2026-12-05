@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"strconv"
@@ -84,7 +83,11 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 	return claudeErr
 }
 
+const maxRelayErrorBodyBytes = 256 << 10
+
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
+	defer CloseResponseBodyGracefully(resp)
+
 	retryHint, hasRetryHint := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 	options := make([]types.NewAPIErrorOptions, 0, 1)
 	if hasRetryHint {
@@ -92,11 +95,15 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	}
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode, options...)
 
-	responseBody, err := io.ReadAll(resp.Body)
+	responseBody, err := common.ReadUpstreamBody(resp.Body, maxRelayErrorBodyBytes)
 	if err != nil {
+		reason := "failed to read upstream error body"
+		if errors.Is(err, common.ErrUpstreamBodyTooLarge) {
+			reason = fmt.Sprintf("upstream error body exceeds %d bytes", maxRelayErrorBodyBytes)
+		}
+		logger.LogError(ctx, fmt.Sprintf("bad response status code %d: %s", resp.StatusCode, reason))
 		return
 	}
-	CloseResponseBodyGracefully(resp)
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)

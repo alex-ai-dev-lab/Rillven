@@ -54,6 +54,10 @@ const PARAMETER_KEYS: Array<keyof ParameterEnabled> = [
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
+// Unscoped keys have no account owner and are deliberately never loaded.
+function accountStorageKey(key: string, userId: number): string {
+  return `${key}:user:${userId}`
+}
 
 function removeStorageValue(key: string): void {
   try {
@@ -64,7 +68,9 @@ function removeStorageValue(key: string): void {
 }
 
 function isMessageRole(value: unknown): value is MessageRole {
-  return typeof value === 'string' && MESSAGE_ROLES.includes(value as MessageRole)
+  return (
+    typeof value === 'string' && MESSAGE_ROLES.includes(value as MessageRole)
+  )
 }
 
 function isMessageStatus(value: unknown): value is MessageStatus {
@@ -78,10 +84,7 @@ function normalizeVersion(value: unknown): MessageVersion | null {
   if (!isRecord(value) || typeof value.content !== 'string') return null
 
   return {
-    id:
-      typeof value.id === 'string' && value.id.trim()
-        ? value.id
-        : nanoid(),
+    id: typeof value.id === 'string' && value.id.trim() ? value.id : nanoid(),
     content: value.content,
   }
 }
@@ -119,7 +122,9 @@ function normalizeMessage(value: unknown): Message | null {
   if (!isMessageRole(role)) return null
 
   const versions = Array.isArray(value.versions)
-    ? value.versions.map(normalizeVersion).filter((v): v is MessageVersion => !!v)
+    ? value.versions
+        .map(normalizeVersion)
+        .filter((v): v is MessageVersion => !!v)
     : []
 
   if (versions.length === 0 && typeof value.content === 'string') {
@@ -130,9 +135,7 @@ function normalizeMessage(value: unknown): Message | null {
 
   const message: Message = {
     key:
-      typeof value.key === 'string' && value.key.trim()
-        ? value.key
-        : nanoid(),
+      typeof value.key === 'string' && value.key.trim() ? value.key : nanoid(),
     from: role,
     versions,
   }
@@ -165,14 +168,15 @@ function normalizeMessage(value: unknown): Message | null {
 /**
  * Load playground config from localStorage
  */
-export function loadConfig(): Partial<PlaygroundConfig> {
+export function loadConfig(userId: number): Partial<PlaygroundConfig> {
+  const key = accountStorageKey(STORAGE_KEYS.CONFIG, userId)
   try {
-    const saved = localStorage.getItem(STORAGE_KEYS.CONFIG)
+    const saved = localStorage.getItem(key)
     if (!saved) return {}
 
     const parsed: unknown = JSON.parse(saved)
     if (!isRecord(parsed)) {
-      removeStorageValue(STORAGE_KEYS.CONFIG)
+      removeStorageValue(key)
       return {}
     }
 
@@ -188,7 +192,10 @@ export function loadConfig(): Partial<PlaygroundConfig> {
     }
     if (parsed.seed === null) {
       config.seed = null
-    } else if (typeof parsed.seed === 'number' && Number.isFinite(parsed.seed)) {
+    } else if (
+      typeof parsed.seed === 'number' &&
+      Number.isFinite(parsed.seed)
+    ) {
       config.seed = parsed.seed
     }
 
@@ -201,7 +208,7 @@ export function loadConfig(): Partial<PlaygroundConfig> {
 
     return config
   } catch (error) {
-    removeStorageValue(STORAGE_KEYS.CONFIG)
+    removeStorageValue(key)
     // eslint-disable-next-line no-console
     console.error('Failed to load config:', error)
   }
@@ -211,9 +218,15 @@ export function loadConfig(): Partial<PlaygroundConfig> {
 /**
  * Save playground config to localStorage
  */
-export function saveConfig(config: Partial<PlaygroundConfig>): void {
+export function saveConfig(
+  userId: number,
+  config: Partial<PlaygroundConfig>
+): void {
   try {
-    localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(config))
+    localStorage.setItem(
+      accountStorageKey(STORAGE_KEYS.CONFIG, userId),
+      JSON.stringify(config)
+    )
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to save config:', error)
@@ -223,14 +236,17 @@ export function saveConfig(config: Partial<PlaygroundConfig>): void {
 /**
  * Load parameter enabled state from localStorage
  */
-export function loadParameterEnabled(): Partial<ParameterEnabled> {
+export function loadParameterEnabled(
+  userId: number
+): Partial<ParameterEnabled> {
+  const key = accountStorageKey(STORAGE_KEYS.PARAMETER_ENABLED, userId)
   try {
-    const saved = localStorage.getItem(STORAGE_KEYS.PARAMETER_ENABLED)
+    const saved = localStorage.getItem(key)
     if (!saved) return {}
 
     const parsed: unknown = JSON.parse(saved)
     if (!isRecord(parsed)) {
-      removeStorageValue(STORAGE_KEYS.PARAMETER_ENABLED)
+      removeStorageValue(key)
       return {}
     }
 
@@ -244,7 +260,7 @@ export function loadParameterEnabled(): Partial<ParameterEnabled> {
 
     return parameterEnabled
   } catch (error) {
-    removeStorageValue(STORAGE_KEYS.PARAMETER_ENABLED)
+    removeStorageValue(key)
     // eslint-disable-next-line no-console
     console.error('Failed to load parameter enabled:', error)
   }
@@ -255,11 +271,12 @@ export function loadParameterEnabled(): Partial<ParameterEnabled> {
  * Save parameter enabled state to localStorage
  */
 export function saveParameterEnabled(
+  userId: number,
   parameterEnabled: Partial<ParameterEnabled>
 ): void {
   try {
     localStorage.setItem(
-      STORAGE_KEYS.PARAMETER_ENABLED,
+      accountStorageKey(STORAGE_KEYS.PARAMETER_ENABLED, userId),
       JSON.stringify(parameterEnabled)
     )
   } catch (error) {
@@ -271,14 +288,15 @@ export function saveParameterEnabled(
 /**
  * Load messages from localStorage
  */
-export function loadMessages(): Message[] | null {
+export function loadMessages(userId: number): Message[] | null {
+  const key = accountStorageKey(STORAGE_KEYS.MESSAGES, userId)
   try {
-    const saved = localStorage.getItem(STORAGE_KEYS.MESSAGES)
+    const saved = localStorage.getItem(key)
     if (!saved) return null
 
     const parsed: unknown = JSON.parse(saved)
     if (!Array.isArray(parsed)) {
-      removeStorageValue(STORAGE_KEYS.MESSAGES)
+      removeStorageValue(key)
       return null
     }
 
@@ -288,12 +306,12 @@ export function loadMessages(): Message[] | null {
     const sanitized = sanitizeMessagesOnLoad(normalized)
 
     if (JSON.stringify(sanitized) !== saved) {
-      saveMessages(sanitized)
+      saveMessages(userId, sanitized)
     }
 
     return sanitized
   } catch (error) {
-    removeStorageValue(STORAGE_KEYS.MESSAGES)
+    removeStorageValue(key)
     // eslint-disable-next-line no-console
     console.error('Failed to load messages:', error)
   }
@@ -303,25 +321,14 @@ export function loadMessages(): Message[] | null {
 /**
  * Save messages to localStorage
  */
-export function saveMessages(messages: Message[]): void {
+export function saveMessages(userId: number, messages: Message[]): void {
   try {
-    localStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(messages))
+    localStorage.setItem(
+      accountStorageKey(STORAGE_KEYS.MESSAGES, userId),
+      JSON.stringify(messages)
+    )
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to save messages:', error)
-  }
-}
-
-/**
- * Clear all playground data
- */
-export function clearPlaygroundData(): void {
-  try {
-    localStorage.removeItem(STORAGE_KEYS.CONFIG)
-    localStorage.removeItem(STORAGE_KEYS.PARAMETER_ENABLED)
-    localStorage.removeItem(STORAGE_KEYS.MESSAGES)
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to clear playground data:', error)
   }
 }

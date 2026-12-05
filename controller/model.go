@@ -288,12 +288,17 @@ func ListModels(c *gin.Context, modelType int) {
 				Type:        "model",
 			}
 		}
-		c.JSON(200, gin.H{
+		page := gin.H{
 			"data":     useranthropicModels,
-			"first_id": useranthropicModels[0].ID,
+			"first_id": nil,
 			"has_more": false,
-			"last_id":  useranthropicModels[len(useranthropicModels)-1].ID,
-		})
+			"last_id":  nil,
+		}
+		if len(useranthropicModels) > 0 {
+			page["first_id"] = useranthropicModels[0].ID
+			page["last_id"] = useranthropicModels[len(useranthropicModels)-1].ID
+		}
+		c.JSON(http.StatusOK, page)
 	case constant.ChannelTypeGemini:
 		userGeminiModels := make([]dto.GeminiModel, len(userOpenAiModels))
 		for i, model := range userOpenAiModels {

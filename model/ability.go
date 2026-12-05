@@ -100,7 +100,7 @@ func GetChannelExcludingWithPolicy(group string, model string, retry int, exclud
 		}
 	}
 	var poolErr error
-	policy, poolErr = prepareAccountRoutingPolicy(poolChannels, excluded, policy)
+	policy, poolErr = prepareAccountRoutingPolicy(poolChannels, excluded, policy, nil)
 	if poolErr != nil {
 		return nil, poolErr
 	}

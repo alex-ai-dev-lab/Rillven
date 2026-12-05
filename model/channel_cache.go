@@ -269,7 +269,7 @@ func GetRandomSatisfiedChannelExcludingWithPolicy(group string, model string, re
 		}
 	}
 	var policyErr error
-	policy, policyErr = prepareAccountRoutingPolicy(poolChannels, excluded, policy)
+	policy, policyErr = prepareAccountRoutingPolicy(poolChannels, excluded, policy, snapshot.settings)
 	if policyErr != nil {
 		return nil, policyErr
 	}
@@ -290,7 +290,7 @@ func GetRandomSatisfiedChannelExcludingWithPolicy(group string, model string, re
 			}
 		}
 	}
-	policy, policyErr = prepareAccountRoutingPolicy(poolChannels, excluded, basePolicy)
+	policy, policyErr = prepareAccountRoutingPolicy(poolChannels, excluded, basePolicy, snapshot.settings)
 	if policyErr != nil {
 		return nil, policyErr
 	}

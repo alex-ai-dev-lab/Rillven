@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"sync"
 
@@ -18,6 +19,7 @@ import (
 )
 
 const (
+	eventStreamMediaType       = "text/event-stream"
 	streamStatusContextKey     = "relay_stream_status"
 	streamWriteMutexContextKey = "relay_stream_write_mutex"
 )
@@ -70,6 +72,15 @@ func requestContextDone(c *gin.Context) bool {
 	return c != nil && c.Request != nil && c.Request.Context().Err() != nil
 }
 
+// IsEventStreamContentType recognizes the SSE media type with optional MIME parameters.
+func IsEventStreamContentType(contentType string) bool {
+	if contentType == eventStreamMediaType {
+		return true
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	return err == nil && mediaType == eventStreamMediaType
+}
+
 func SetEventStreamHeaders(c *gin.Context) {
 	// 检查是否已经设置过头部
 	if c.GetBool("event_stream_headers_set") {
@@ -79,7 +90,7 @@ func SetEventStreamHeaders(c *gin.Context) {
 	// 设置标志，表示头部已经设置过
 	c.Set("event_stream_headers_set", true)
 
-	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	c.Writer.Header().Set("Content-Type", eventStreamMediaType)
 	c.Writer.Header().Set("Cache-Control", "no-cache")
 	c.Writer.Header().Set("Connection", "keep-alive")
 	c.Writer.Header().Set("Transfer-Encoding", "chunked")

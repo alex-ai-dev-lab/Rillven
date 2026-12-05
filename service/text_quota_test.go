@@ -107,6 +107,36 @@ func TestCalculateTextQuotaSummaryUsesSplitClaudeCacheCreationRatios(t *testing.
 	require.Equal(t, 118, summary.Quota)
 }
 
+func TestCalculateTextQuotaSummaryBillsCacheOnlyClaudeUsage(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{
+		FinalRequestRelayFormat: types.RelayFormatClaude,
+		OriginModelName:         "claude-3-7-sonnet",
+		PriceData: types.PriceData{
+			ModelRatio:           1,
+			CacheRatio:           0.1,
+			CacheCreationRatio:   1.25,
+			CacheCreation5mRatio: 1.25,
+			CacheCreation1hRatio: 2,
+			GroupRatioInfo:       types.GroupRatioInfo{GroupRatio: 1},
+		},
+	}
+	usage := &dto.Usage{}
+	require.Zero(t, calculateTextQuotaSummary(ctx, info, usage).Quota)
+
+	usage.PromptTokensDetails.CachedTokens = 100
+	require.Equal(t, 10, calculateTextQuotaSummary(ctx, info, usage).Quota)
+
+	usage.PromptTokensDetails.CachedTokens = 0
+	usage.PromptTokensDetails.CachedCreationTokens = 100
+	require.Equal(t, 125, calculateTextQuotaSummary(ctx, info, usage).Quota)
+
+	usage.PromptTokensDetails.CachedCreationTokens = 0
+	usage.ClaudeCacheCreation5mTokens = 20
+	usage.ClaudeCacheCreation1hTokens = 30
+	require.Equal(t, 85, calculateTextQuotaSummary(ctx, info, usage).Quota)
+}
+
 func TestCalculateTextQuotaSummaryUsesAnthropicUsageSemanticFromUpstreamUsage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()

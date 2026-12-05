@@ -28,6 +28,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/common_handler"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -647,7 +648,7 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 			} else {
 				usage, err = OaiResponsesStreamHandler(c, info, resp)
 			}
-		} else if c.GetBool("responses_upstream_stream") || (resp != nil && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")) {
+		} else if c.GetBool("responses_upstream_stream") || (resp != nil && helper.IsEventStreamContentType(resp.Header.Get("Content-Type"))) {
 			usage, err = OaiResponsesStreamToResponseHandler(c, info, resp)
 		} else {
 			usage, err = OaiResponsesHandler(c, info, resp)

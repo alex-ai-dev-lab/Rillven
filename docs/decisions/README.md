@@ -6,6 +6,7 @@ ADR that supersedes the old one and leave the old record intact.
 
 Current decisions:
 
+- [ADR-027：Playground 账号边界与上游流读取期限](027-playground-accounts-and-relay-read-lifecycle.md)
 - [ADR-026：原生 HTTPS 入口](026-native-https.md)
 - [ADR-001: Independent RenewAPI versioning](001-versioning.md)
 - [ADR-002: Selective upstream synchronization](002-upstream-sync-policy.md)

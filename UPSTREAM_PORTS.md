@@ -1,5 +1,27 @@
 # Upstream Port Ledger
 
+## 2026-12-05 上游与同类网关复审
+
+固定 NewAPI `6e40d9a639ff048ac4e0ac6634b724a8c16215cb`、Sub2API `eb413d9b3922be9fd7374abe18741b8b86189561`。其余引用、63 个实现仓库及逐项证据见[源码对照](docs/audits/2026-12-upstream-and-peer-review.md)。本次为指定路径的比较，完整历史审计基线不前移。
+
+| 上游候选 | 处置 | Rillven 适配或理由 |
+| --- | --- | --- |
+| NewAPI `06dd76a`，Playground 按账号存储（U01） | ADAPTED | 以登录账号为三组持久状态的命名空间，以认证版本管理页面和在途 SSE/普通请求。旧全局键无账号归属，不加载。 |
+| NewAPI `1b63c28`，Claude 零值和缓存-only（U02） | ADAPTED | 保留真实普通输入 0 及缓存分类，Claude 流回退、普通/阶梯结算和日志采用本地用量定义，不引入固定工具 token 估计。 |
+| NewAPI `5ac7562`，同帧 thinking + text（U05） | ADAPTED | 同帧思考和正文依次输出独立 Claude 内容块；保留跨帧、后续并行工具和终态，普通响应也保留思考。 |
+| CPA `35af74f`（U04） | ALREADY_PRESENT | 实际 relay 尝试开始时间进入持久条件更新，过时结果和手工禁用已有回归。 |
+| NewAPI `45fbb14`、`ff36846`、`13c8e90`（U03、U06） | DEFERRED | 分组计数需明确未配置组的共享窗口和配置切换；图片需对照目标协议能力、文件授权及工具结果。 |
+| NewAPI `080997bf`、`5f56c685` | ALREADY_PRESENT / DEFERRED | Claude 提交后的失败已有本地保护；Gemini 和 Vertex 双终态已在两处适配器复现，待单独验证多 choice 和结束原因。 |
+| NewAPI `6e40d9a` 页脚 | NOT_APPLICABLE | 当前界面从未载入旧 Footer 组件，未恢复旧自定义页脚行为。 |
+| NewAPI `0d0d396f` 未完成任务索引范围 | DEFERRED | 本地轮询另有进度和历史状态语义，需三个数据库上的选择和执行计划回归。 |
+| NewAPI `1c0b4d6` 订阅扣费封顶、`f0c9495` VolcEngine 发现 | REJECTED / DEFERRED | 订阅账本沿用按实际消耗记录超额的契约；VolcEngine 前端入口待结合本地服务端发现路径验证。 |
+| Sub2API 当前主分支分页、支付恢复、大请求扫描 | DEFERRED | 分别与本地合成目录、支付渠道状态机、托管对话语义不同，需结合可观测的本地瓶颈和回归验证。 |
+| Tyk、NyaProxy 媒体类型 | ADAPTED | 使用 Go 的 MIME 解析精确识别 SSE，复用各入口的原有明确流标志。 |
+| APISIX、SMG、xibodev 错误体 | ADAPTED | 错误体有界读取，读失败也关闭，保留原 HTTP 状态及 Retry-After；超限响应不回显不完整正文。 |
+| AxonHub、gproxy 与本地暂存性能对照 | ADAPTED | 上游读空闲只计实际等待，保留独立首语义和下游写期限；暂存输入验证 JSON，转换后的结果负责语义分类。 |
+| Respan、Anthropic SDK 分页 | ADAPTED | 合法账号无模型时返回空列表及 null 游标；非空列表游标仍来自实际结果首尾。 |
+| AIBrix 快照、本地选路分配分析 | ADAPTED | 在本地原子快照中复用原始值相符的渠道设置，每次选路解析一次继承设置；缓存缺失或过期走原路径。 |
+
 ## 2026-11-16 共享账号池与官方 Codex 生成逻辑
 
 | 固定参考源码 | 处置 | 本地范围 |

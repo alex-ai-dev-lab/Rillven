@@ -66,3 +66,25 @@ test('GET deduplication and delayed responses cannot cross account boundaries', 
     useAuthStore.getState().auth.reset()
   }
 })
+
+test('a request bound to a different account is canceled before transport', async () => {
+  const previousAdapter = api.defaults.adapter
+  let observedUser: unknown
+  api.defaults.adapter = async (config) => {
+    observedUser = config.headers.get('New-Api-User')
+    return { data: {}, status: 200, statusText: 'OK', headers: {}, config }
+  }
+
+  try {
+    useAuthStore.getState().auth.setUser({ id: 10001, username: 'A', role: 1 })
+    const response = api.get('/api/user/models', { expectedUserId: 10002 })
+    await assert.rejects(response, axios.isCancel)
+    assert.equal(observedUser, undefined)
+
+    await api.get('/api/user/models', { expectedUserId: 10001 })
+    assert.equal(observedUser, '10001')
+  } finally {
+    api.defaults.adapter = previousAdapter
+    useAuthStore.getState().auth.reset()
+  }
+})

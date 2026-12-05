@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/auth-store'
 import { sendChatCompletion } from '../api'
 import { MESSAGE_STATUS, ERROR_MESSAGES } from '../constants'
 import {
@@ -27,12 +28,19 @@ import {
   processStreamingContent,
   finalizeMessage,
 } from '../lib'
-import type { Message, PlaygroundConfig, ParameterEnabled } from '../types'
-import { useStreamRequest } from './use-stream-request'
+import { sendStreamRequest } from '../lib/stream-request'
+import type {
+  ChatCompletionRequest,
+  Message,
+  PlaygroundConfig,
+  ParameterEnabled,
+} from '../types'
 
 interface UseChatHandlerOptions {
   config: PlaygroundConfig
   parameterEnabled: ParameterEnabled
+  userId: number
+  isCurrentSession: () => boolean
   onMessageUpdate: (updater: (prev: Message[]) => Message[]) => void
 }
 
@@ -42,9 +50,44 @@ interface UseChatHandlerOptions {
 export function useChatHandler({
   config,
   parameterEnabled,
+  userId,
+  isCurrentSession,
   onMessageUpdate,
 }: UseChatHandlerOptions) {
-  const { sendStreamRequest, stopStream, isStreaming } = useStreamRequest()
+  const activeRequest = useRef<AbortController | null>(null)
+  const [isGenerating, setIsGenerating] = useState(false)
+
+  const cancelRequest = useCallback(() => {
+    const request = activeRequest.current
+    activeRequest.current = null
+    request?.abort()
+  }, [])
+
+  useEffect(() => {
+    const unsubscribe = useAuthStore.subscribe(() => {
+      if (!isCurrentSession()) cancelRequest()
+    })
+    return () => {
+      unsubscribe()
+      cancelRequest()
+    }
+  }, [cancelRequest, isCurrentSession])
+
+  const isActive = useCallback(
+    (request: AbortController) =>
+      activeRequest.current === request && isCurrentSession(),
+    [isCurrentSession]
+  )
+
+  const finishRequest = useCallback(
+    (request: AbortController) => {
+      if (!isActive(request)) return false
+      activeRequest.current = null
+      setIsGenerating(false)
+      return true
+    },
+    [isActive]
+  )
 
   // Handle stream update
   const handleStreamUpdate = useCallback(
@@ -100,44 +143,22 @@ export function useChatHandler({
     [onMessageUpdate]
   )
 
-  // Send streaming chat request
-  const sendStreamingChat = useCallback(
-    (messages: Message[]) => {
-      const payload = buildChatCompletionPayload(
-        messages,
-        config,
-        parameterEnabled
-      )
-      sendStreamRequest(
-        payload,
-        handleStreamUpdate,
-        handleStreamComplete,
-        handleStreamError
-      )
-    },
-    [
-      config,
-      parameterEnabled,
-      sendStreamRequest,
-      handleStreamUpdate,
-      handleStreamComplete,
-      handleStreamError,
-    ]
-  )
-
   // Send non-streaming chat request
   const sendNonStreamingChat = useCallback(
-    async (messages: Message[]) => {
-      const payload = buildChatCompletionPayload(
-        messages,
-        config,
-        parameterEnabled
-      )
-
+    async (payload: ChatCompletionRequest, request: AbortController) => {
       try {
-        const response = await sendChatCompletion(payload)
+        const response = await sendChatCompletion(
+          payload,
+          userId,
+          request.signal
+        )
+        if (!finishRequest(request)) return
+
         const choice = response.choices?.[0]
-        if (!choice) return
+        if (!choice) {
+          handleStreamError(ERROR_MESSAGES.PARSE_ERROR)
+          return
+        }
 
         onMessageUpdate((prev) =>
           updateLastAssistantMessage(prev, (message) => ({
@@ -157,6 +178,7 @@ export function useChatHandler({
           }))
         )
       } catch (error: unknown) {
+        if (!finishRequest(request)) return
         const err = error as {
           response?: {
             data?: { message?: string; error?: { code?: string } }
@@ -171,24 +193,60 @@ export function useChatHandler({
         )
       }
     },
-    [config, parameterEnabled, onMessageUpdate, handleStreamError]
+    [finishRequest, onMessageUpdate, handleStreamError, userId]
   )
 
   // Send chat request (stream or non-stream based on config)
   const sendChat = useCallback(
     (messages: Message[]) => {
-      if (config.stream) {
-        sendStreamingChat(messages)
-      } else {
-        sendNonStreamingChat(messages)
+      if (!isCurrentSession()) return
+      const payload = buildChatCompletionPayload(
+        messages,
+        config,
+        parameterEnabled
+      )
+      cancelRequest()
+      const request = new AbortController()
+      activeRequest.current = request
+      setIsGenerating(true)
+
+      if (!config.stream) {
+        void sendNonStreamingChat(payload, request)
+        return
       }
+
+      sendStreamRequest(payload, userId, request.signal, {
+        onUpdate: (type, chunk) => {
+          if (isActive(request)) handleStreamUpdate(type, chunk)
+        },
+        onComplete: () => {
+          if (finishRequest(request)) handleStreamComplete()
+        },
+        onError: (message, code) => {
+          if (finishRequest(request)) handleStreamError(message, code)
+        },
+      })
     },
-    [config.stream, sendStreamingChat, sendNonStreamingChat]
+    [
+      cancelRequest,
+      config,
+      finishRequest,
+      handleStreamComplete,
+      handleStreamError,
+      handleStreamUpdate,
+      isActive,
+      isCurrentSession,
+      parameterEnabled,
+      sendNonStreamingChat,
+      userId,
+    ]
   )
 
   // Stop generation
   const stopGeneration = useCallback(() => {
-    stopStream()
+    if (!isCurrentSession()) return
+    cancelRequest()
+    setIsGenerating(false)
     onMessageUpdate((prev) =>
       updateLastAssistantMessage(prev, (message) =>
         message.status === MESSAGE_STATUS.LOADING ||
@@ -197,11 +255,11 @@ export function useChatHandler({
           : message
       )
     )
-  }, [stopStream, onMessageUpdate])
+  }, [cancelRequest, isCurrentSession, onMessageUpdate])
 
   return {
     sendChat,
     stopGeneration,
-    isGenerating: isStreaming,
+    isGenerating,
   }
 }

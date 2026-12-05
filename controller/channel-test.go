@@ -711,7 +711,7 @@ func testChannelWithRequestContext(ctx context.Context, channel *model.Channel, 
 	responseContentTypeSSE := false
 	if resp != nil {
 		httpResp = resp.(*http.Response)
-		if strings.HasPrefix(strings.ToLower(httpResp.Header.Get("Content-Type")), "text/event-stream") {
+		if helper.IsEventStreamContentType(httpResp.Header.Get("Content-Type")) {
 			responseContentTypeSSE = true
 		}
 		if httpResp.StatusCode != http.StatusOK {

@@ -20,6 +20,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/auth-store'
 import { getUserModels, getUserGroups } from './api'
 import { PlaygroundChat } from './components/playground-chat'
 import { PlaygroundInput } from './components/playground-input'
@@ -32,7 +33,31 @@ import {
 import type { Message as MessageType } from './types'
 
 export function Playground() {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const sessionVersion = useAuthStore((state) => state.auth.sessionVersion)
+  if (userId === undefined || !Number.isSafeInteger(userId) || userId <= 0) {
+    return null
+  }
+
+  return (
+    <AccountPlayground
+      key={sessionVersion}
+      userId={userId}
+      sessionVersion={sessionVersion}
+    />
+  )
+}
+
+function AccountPlayground(props: { userId: number; sessionVersion: number }) {
   const { t } = useTranslation()
+  const isCurrentSession = useCallback(() => {
+    const { auth } = useAuthStore.getState()
+    return (
+      auth.user?.id === props.userId &&
+      auth.sessionVersion === props.sessionVersion
+    )
+  }, [props.userId, props.sessionVersion])
+
   const {
     config,
     parameterEnabled,
@@ -43,11 +68,13 @@ export function Playground() {
     setModels,
     setGroups,
     updateConfig,
-  } = usePlaygroundState()
+  } = usePlaygroundState(props.userId, isCurrentSession)
 
   const { sendChat, stopGeneration, isGenerating } = useChatHandler({
     config,
     parameterEnabled,
+    userId: props.userId,
+    isCurrentSession,
     onMessageUpdate: updateMessages,
   })
 
@@ -62,14 +89,14 @@ export function Playground() {
     isLoading: isLoadingModels,
     error: modelsError,
   } = useQuery({
-    queryKey: ['playground-models'],
-    queryFn: getUserModels,
+    queryKey: ['playground-models', props.userId],
+    queryFn: ({ signal }) => getUserModels(props.userId, signal),
   })
 
   // Load groups
   const { data: groupsData, error: groupsError } = useQuery({
-    queryKey: ['playground-groups'],
-    queryFn: getUserGroups,
+    queryKey: ['playground-groups', props.userId],
+    queryFn: ({ signal }) => getUserGroups(props.userId, signal),
   })
 
   useEffect(() => {

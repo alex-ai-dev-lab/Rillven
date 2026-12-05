@@ -27,6 +27,37 @@ const probeExpr = `param("service_tier") == "fast" ? tier("fast", p * 4 + c * 20
 
 const testQuotaPerUnit = 500_000.0
 
+func TestTieredSettleUsesClaudeCacheCreationWithoutOrdinaryTokens(t *testing.T) {
+	info := makeRelayInfo(cacheExpr, 1, 0, 0)
+	for _, test := range []struct {
+		name     string
+		total    int
+		cache5m  int
+		cache1h  int
+		wantUsed float64
+		quota    int
+	}{
+		{name: "legacy aggregate", total: 100, wantUsed: 100, quota: 125},
+		{name: "split without aggregate", cache5m: 80, cache1h: 20, wantUsed: 100, quota: 140},
+		{name: "split with aggregate remainder", total: 100, cache5m: 30, cache1h: 20, wantUsed: 100, quota: 140},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			usage := &dto.Usage{
+				UsageSemantic:               "anthropic",
+				PromptTokensDetails:         dto.InputTokenDetails{CachedCreationTokens: test.total},
+				ClaudeCacheCreation5mTokens: test.cache5m,
+				ClaudeCacheCreation1hTokens: test.cache1h,
+			}
+			params := BuildTieredTokenParams(usage, true, billingexpr.UsedVars(cacheExpr))
+			require.Zero(t, params.P)
+			require.Equal(t, test.wantUsed, params.Len)
+			applied, quota, _ := TryTieredSettle(info, params)
+			require.True(t, applied)
+			require.Equal(t, test.quota, quota)
+		})
+	}
+}
+
 func makeSnapshot(expr string, groupRatio float64, estPrompt, estCompletion int) *billingexpr.BillingSnapshot {
 	return &billingexpr.BillingSnapshot{
 		BillingMode:               "tiered_expr",

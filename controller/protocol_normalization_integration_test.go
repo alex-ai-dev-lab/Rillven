@@ -45,6 +45,45 @@ func TestCodexProfileMatrixTwoTurnTools(t *testing.T) {
 	runDefaultProtocolMatrix(t, true, true)
 }
 
+func TestChatAggregatesUnexpectedResponsesStream(t *testing.T) {
+	db := setupEmptyStreamRecoveryDB(t)
+	seedRecoveryPrincipal(t, db)
+	old := operation_setting.ModelEndpointDefaults2JsonString()
+	t.Cleanup(func() { require.NoError(t, operation_setting.UpdateModelEndpointDefaultsByJsonString(old)) })
+	require.NoError(t, operation_setting.UpdateModelEndpointDefaultsByJsonString(fmt.Sprintf(`{"enabled":true,"normalize_text_endpoints":true,"entries":[{"match_type":"exact","pattern":"%s","channel_type":1,"default_endpoint":"openai-response"}]}`, failoverTestModel)))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/v1/responses", r.URL.Path)
+		var body struct {
+			Stream *bool `json:"stream"`
+		}
+		require.NoError(t, common.DecodeJson(r.Body, &body))
+		require.NotNil(t, body.Stream)
+		require.False(t, *body.Stream)
+
+		stream := httptest.NewRecorder()
+		writeBridgeFixture(t, stream, "openai-response", true, 2)
+		w.Header().Set("Content-Type", "Text/Event-Stream; Charset=UTF-8")
+		_, _ = w.Write(stream.Body.Bytes())
+	}))
+	t.Cleanup(upstream.Close)
+
+	channel := recoveryIntegrationChannel(9895, "unexpected-responses-stream", upstream.URL, 100, failoverTestModel)
+	require.NoError(t, db.Create(channel).Error)
+	require.NoError(t, channel.AddAbilities(nil))
+	model.InitChannelCache()
+	router, _, _ := recoveryIntegrationRouter("unexpected-responses-stream")
+	router.POST("/v1/chat/completions", middleware.Distribute(), func(c *gin.Context) { Relay(c, types.RelayFormatOpenAI) })
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(fmt.Sprintf(`{"model":%q,"stream":false,"messages":[{"role":"user","content":"hi"}]}`, failoverTestModel)))
+	req.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.Contains(t, recorder.Header().Get("Content-Type"), "application/json")
+	require.Contains(t, recorder.Body.String(), "All tools completed.")
+	perfmetrics.WaitForPendingSamples()
+}
+
 func TestCodexProfileFailoverRestoresStandardNonStreamRequest(t *testing.T) {
 	db := setupEmptyStreamRecoveryDB(t)
 	seedRecoveryPrincipal(t, db)

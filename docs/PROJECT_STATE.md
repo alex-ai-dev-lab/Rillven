@@ -1,6 +1,14 @@
 # Rillven 当前项目状态
 
-更新日期：2026-12-04。源码状态以 Git 提交和工作树改动为准，生产镜像与验收范围以对应部署归档为准。
+更新日期：2026-12-05。源码状态以 Git 提交和工作树改动为准，生产镜像与验收范围以对应部署归档为准。
+
+## 上游与同类网关复审（本地主分支）
+
+定向阅读了 63 个去重实现仓库，适配 Playground 账号隔离、Claude 缓存计量及混合内容、
+Anthropic 空模型目录、SSE 识别与流生命周期、上游错误体回收，并减少暂存语义分类和候选路由
+的重复工作。固定参考、性能量测范围和待办见[源码对照](audits/2026-12-upstream-and-peer-review.md)、
+[处置表](../UPSTREAM_PORTS.md)、[ADR-027](decisions/027-playground-accounts-and-relay-read-lifecycle.md)
+及[本地核查与未验证范围](../tasks/archive/2026-12-upstream-and-peer-review.md)。
 
 ## 原生 HTTPS（已部署）
 

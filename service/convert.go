@@ -420,6 +420,47 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 		}
 		info.ClaudeConvertInfo.LastMessagesType = relaycommon.LastMessageTypeNone
 	}
+	appendContentDelta := func(kind, content string) {
+		markClaudeOutput()
+		var delta dto.ClaudeMediaMessage
+		if kind == relaycommon.LastMessageTypeThinking {
+			delta = dto.ClaudeMediaMessage{Type: "thinking_delta", Thinking: &content}
+		} else {
+			delta = dto.ClaudeMediaMessage{Type: "text_delta", Text: &content}
+		}
+		if info.ClaudeConvertInfo.LastMessagesType != kind {
+			stopOpenBlocksAndAdvance()
+			empty := ""
+			start := &dto.ClaudeMediaMessage{Type: kind}
+			if kind == relaycommon.LastMessageTypeThinking {
+				start.Thinking = &empty
+			} else {
+				start.Text = &empty
+			}
+			claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
+				Index:        common.GetPointer(info.ClaudeConvertInfo.Index),
+				Type:         "content_block_start",
+				ContentBlock: start,
+			})
+			info.ClaudeConvertInfo.LastMessagesType = kind
+		}
+		claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
+			Index: common.GetPointer(info.ClaudeConvertInfo.Index),
+			Type:  "content_block_delta",
+			Delta: &delta,
+		})
+	}
+	appendThinkingAndText := func(delta dto.ChatCompletionsStreamResponseChoiceDelta) {
+		// A chunk can contain the last reasoning fragment and the first text
+		// fragment. Close the thinking block before opening the text block.
+		if reasoning := delta.GetReasoningContent(); reasoning != "" {
+			appendContentDelta(relaycommon.LastMessageTypeThinking, reasoning)
+		}
+		if content := delta.GetContentString(); content != "" {
+			appendContentDelta(relaycommon.LastMessageTypeText, content)
+		}
+	}
+
 	if info.SendResponseCount == 1 {
 		if openAIResponse.IsToolCall() {
 			markClaudeOutput()
@@ -459,63 +500,9 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 				}
 			}
 
-		} else {
-
 		}
-		// 判断首个响应是否存在内容（非标准的 OpenAI 响应）
 		if len(openAIResponse.Choices) > 0 {
-			reasoning := openAIResponse.Choices[0].Delta.GetReasoningContent()
-			content := openAIResponse.Choices[0].Delta.GetContentString()
-
-			if reasoning != "" {
-				markClaudeOutput()
-				if info.ClaudeConvertInfo.LastMessagesType != relaycommon.LastMessageTypeThinking {
-					stopOpenBlocksAndAdvance()
-				}
-				idx := info.ClaudeConvertInfo.Index
-				claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-					Index: &idx,
-					Type:  "content_block_start",
-					ContentBlock: &dto.ClaudeMediaMessage{
-						Type:     "thinking",
-						Thinking: common.GetPointer[string](""),
-					},
-				})
-				idx2 := idx
-				claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-					Index: &idx2,
-					Type:  "content_block_delta",
-					Delta: &dto.ClaudeMediaMessage{
-						Type:     "thinking_delta",
-						Thinking: &reasoning,
-					},
-				})
-				info.ClaudeConvertInfo.LastMessagesType = relaycommon.LastMessageTypeThinking
-			} else if content != "" {
-				markClaudeOutput()
-				if info.ClaudeConvertInfo.LastMessagesType != relaycommon.LastMessageTypeText {
-					stopOpenBlocksAndAdvance()
-				}
-				idx := info.ClaudeConvertInfo.Index
-				claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-					Index: &idx,
-					Type:  "content_block_start",
-					ContentBlock: &dto.ClaudeMediaMessage{
-						Type: "text",
-						Text: common.GetPointer[string](""),
-					},
-				})
-				idx2 := idx
-				claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-					Index: &idx2,
-					Type:  "content_block_delta",
-					Delta: &dto.ClaudeMediaMessage{
-						Type: "text_delta",
-						Text: common.GetPointer[string](content),
-					},
-				})
-				info.ClaudeConvertInfo.LastMessagesType = relaycommon.LastMessageTypeText
-			}
+			appendThinkingAndText(openAIResponse.Choices[0].Delta)
 		}
 
 		// 如果首块就带 finish_reason，需要立即发送停止块
@@ -582,9 +569,6 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 			info.FinishReason = *chosenChoice.FinishReason
 		}
 
-		var claudeResponse dto.ClaudeResponse
-		var isEmpty bool
-		claudeResponse.Type = "content_block_delta"
 		if len(chosenChoice.Delta.ToolCalls) > 0 {
 			markClaudeOutput()
 			toolCalls := chosenChoice.Delta.ToolCalls
@@ -637,55 +621,7 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 			info.ClaudeConvertInfo.ToolCallMaxIndexOffset = maxOffset
 			info.ClaudeConvertInfo.Index = base + maxOffset
 		} else {
-			reasoning := chosenChoice.Delta.GetReasoningContent()
-			textContent := chosenChoice.Delta.GetContentString()
-			if reasoning != "" || textContent != "" {
-				markClaudeOutput()
-				if reasoning != "" {
-					if info.ClaudeConvertInfo.LastMessagesType != relaycommon.LastMessageTypeThinking {
-						stopOpenBlocksAndAdvance()
-						idx := info.ClaudeConvertInfo.Index
-						claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-							Index: &idx,
-							Type:  "content_block_start",
-							ContentBlock: &dto.ClaudeMediaMessage{
-								Type:     "thinking",
-								Thinking: common.GetPointer[string](""),
-							},
-						})
-					}
-					info.ClaudeConvertInfo.LastMessagesType = relaycommon.LastMessageTypeThinking
-					claudeResponse.Delta = &dto.ClaudeMediaMessage{
-						Type:     "thinking_delta",
-						Thinking: &reasoning,
-					}
-				} else {
-					if info.ClaudeConvertInfo.LastMessagesType != relaycommon.LastMessageTypeText {
-						stopOpenBlocksAndAdvance()
-						idx := info.ClaudeConvertInfo.Index
-						claudeResponses = append(claudeResponses, &dto.ClaudeResponse{
-							Index: &idx,
-							Type:  "content_block_start",
-							ContentBlock: &dto.ClaudeMediaMessage{
-								Type: "text",
-								Text: common.GetPointer[string](""),
-							},
-						})
-					}
-					info.ClaudeConvertInfo.LastMessagesType = relaycommon.LastMessageTypeText
-					claudeResponse.Delta = &dto.ClaudeMediaMessage{
-						Type: "text_delta",
-						Text: common.GetPointer[string](textContent),
-					}
-				}
-			} else {
-				isEmpty = true
-			}
-		}
-
-		claudeResponse.Index = common.GetPointer[int](info.ClaudeConvertInfo.Index)
-		if !isEmpty && claudeResponse.Delta != nil {
-			claudeResponses = append(claudeResponses, &claudeResponse)
+			appendThinkingAndText(chosenChoice.Delta)
 		}
 
 		if doneChunk || info.ClaudeConvertInfo.Done {
@@ -729,8 +665,12 @@ func ResponseOpenAI2Claude(openAIResponse *dto.OpenAITextResponse, info *relayco
 	}
 	for _, choice := range openAIResponse.Choices {
 		stopReason = stopReasonOpenAI2Claude(choice.FinishReason)
+		reasoning := choice.Message.GetReasoningContent()
+		if reasoning != "" {
+			contents = append(contents, dto.ClaudeMediaMessage{Type: "thinking", Thinking: &reasoning})
+		}
 		toolCalls := choice.Message.ParseToolCalls()
-		if text := choice.Message.StringContent(); text != "" || len(toolCalls) == 0 {
+		if text := choice.Message.StringContent(); text != "" || (reasoning == "" && len(toolCalls) == 0) {
 			content := dto.ClaudeMediaMessage{Type: "text"}
 			content.SetText(text)
 			contents = append(contents, content)

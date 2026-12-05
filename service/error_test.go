@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -121,6 +122,79 @@ func TestRelayErrorHandlerKeepsOpenAIErrorMessage(t *testing.T) {
 
 	require.NotNil(t, newAPIError)
 	require.Equal(t, message, newAPIError.Error())
+}
+
+func TestRelayErrorHandlerBoundsAndClosesUpstreamBody(t *testing.T) {
+	const bodyLimit = 256 << 10
+	const payload = `{"error":{"message":"rate limited","type":"rate_limit","code":"rate_limit"}}`
+
+	tests := []struct {
+		name             string
+		reader           io.Reader
+		showBodyWhenFail bool
+		wantRead         int
+		wantCode         types.ErrorCode
+		wantMessage      string
+	}{
+		{
+			name:        "exact limit still decodes structured error",
+			reader:      strings.NewReader(payload + strings.Repeat(" ", bodyLimit-len(payload))),
+			wantRead:    bodyLimit,
+			wantCode:    types.ErrorCode("rate_limit"),
+			wantMessage: "rate limited",
+		},
+		{
+			name:             "over limit stops reading before parsing",
+			reader:           strings.NewReader(payload + strings.Repeat(" ", 2*bodyLimit)),
+			showBodyWhenFail: true,
+			wantRead:         bodyLimit + 1,
+			wantCode:         types.ErrorCodeBadResponseStatusCode,
+			wantMessage:      string(types.ErrorTypeOpenAIError),
+		},
+		{
+			name:        "read failure ignores the incomplete body",
+			reader:      io.MultiReader(strings.NewReader(payload), iotest.ErrReader(io.ErrUnexpectedEOF)),
+			wantRead:    len(payload),
+			wantCode:    types.ErrorCodeBadResponseStatusCode,
+			wantMessage: string(types.ErrorTypeOpenAIError),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := &trackedRelayErrorBody{Reader: tt.reader}
+			resp := &http.Response{
+				StatusCode:    http.StatusTooManyRequests,
+				Header:        http.Header{"Retry-After": []string{"120"}},
+				ContentLength: -1,
+				Body:          body,
+			}
+
+			relayError := RelayErrorHandler(context.Background(), resp, tt.showBodyWhenFail)
+			require.Equal(t, 1, body.closeCount)
+			require.Equal(t, tt.wantRead, body.bytesRead)
+			require.Equal(t, http.StatusTooManyRequests, relayError.StatusCode)
+			require.Equal(t, 120*time.Second, relayError.RetryHint)
+			require.Equal(t, tt.wantCode, relayError.GetErrorCode())
+			require.Equal(t, tt.wantMessage, relayError.ToOpenAIError().Message)
+		})
+	}
+}
+
+type trackedRelayErrorBody struct {
+	io.Reader
+	bytesRead  int
+	closeCount int
+}
+
+func (body *trackedRelayErrorBody) Read(p []byte) (int, error) {
+	n, err := body.Reader.Read(p)
+	body.bytesRead += n
+	return n, err
+}
+
+func (body *trackedRelayErrorBody) Close() error {
+	body.closeCount++
+	return nil
 }
 
 func TestParseRetryAfter(t *testing.T) {

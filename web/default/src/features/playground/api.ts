@@ -29,19 +29,29 @@ import type {
  * Send chat completion request (non-streaming)
  */
 export async function sendChatCompletion(
-  payload: ChatCompletionRequest
+  payload: ChatCompletionRequest,
+  expectedUserId: number,
+  signal: AbortSignal
 ): Promise<ChatCompletionResponse> {
   const res = await api.post(API_ENDPOINTS.CHAT_COMPLETIONS, payload, {
     skipErrorHandler: true,
-  } as Record<string, unknown>)
+    expectedUserId,
+    signal,
+  })
   return res.data
 }
 
 /**
  * Get user available models
  */
-export async function getUserModels(): Promise<ModelOption[]> {
-  const res = await api.get(API_ENDPOINTS.USER_MODELS)
+export async function getUserModels(
+  expectedUserId: number,
+  signal: AbortSignal
+): Promise<ModelOption[]> {
+  const res = await api.get(API_ENDPOINTS.USER_MODELS, {
+    expectedUserId,
+    signal,
+  })
   const { data } = res
 
   if (!data.success || !Array.isArray(data.data)) {
@@ -57,8 +67,14 @@ export async function getUserModels(): Promise<ModelOption[]> {
 /**
  * Get user groups
  */
-export async function getUserGroups(): Promise<GroupOption[]> {
-  const res = await api.get(API_ENDPOINTS.USER_GROUPS)
+export async function getUserGroups(
+  expectedUserId: number,
+  signal: AbortSignal
+): Promise<GroupOption[]> {
+  const res = await api.get(API_ENDPOINTS.USER_GROUPS, {
+    expectedUserId,
+    signal,
+  })
   const { data } = res
 
   if (!data.success || !data.data) {

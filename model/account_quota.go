@@ -116,19 +116,24 @@ func MigrateAccountQuota() error { return DB.AutoMigrate(&AccountQuotaWindow{}, 
 func ChannelUsesAccountIdentity(ch *Channel) bool {
 	mode := ch.GetSetting().ClientIdentityMode
 	if mode == "" || mode == "inherit" {
-		// ORM hooks may already hold the only SQLite connection. Read the
-		// published option snapshot; the legacy getter may initialize the DB.
-		common.OptionMapRWMutex.RLock()
-		raw := common.OptionMap["client_identity_setting"]
-		common.OptionMapRWMutex.RUnlock()
-		var setting struct {
-			Enabled bool   `json:"enabled"`
-			Scope   string `json:"scope"`
-		}
-		return common.Unmarshal([]byte(raw), &setting) == nil && setting.Enabled && setting.Scope == "per_account"
+		return inheritedAccountIdentityEnabled()
 	}
 	return mode == "per_account"
 }
+
+func inheritedAccountIdentityEnabled() bool {
+	// ORM hooks may already hold the only SQLite connection. Read the
+	// published option snapshot; the legacy getter may initialize the DB.
+	common.OptionMapRWMutex.RLock()
+	raw := common.OptionMap["client_identity_setting"]
+	common.OptionMapRWMutex.RUnlock()
+	var setting struct {
+		Enabled bool   `json:"enabled"`
+		Scope   string `json:"scope"`
+	}
+	return common.Unmarshal([]byte(raw), &setting) == nil && setting.Enabled && setting.Scope == "per_account"
+}
+
 func StoreAccountQuota(ctx context.Context, windows []AccountQuotaWindow) error {
 	if len(windows) == 0 {
 		return nil
@@ -185,20 +190,38 @@ func (p *accountRoutingPolicy) OrderRank(ch *Channel) int {
 
 // One batched snapshot per selection, rather than a query for each candidate.
 // Authorization and configured priority still belong to the existing router.
-func prepareAccountRoutingPolicy(channels []*Channel, excluded map[int]bool, base ChannelRoutingPolicy) (ChannelRoutingPolicy, error) {
-	ids := make([]int, 0, len(channels))
-	pool := make(map[int]bool)
-	p := &accountRoutingPolicy{base: base, eligible: make(map[int]bool), ranks: make(map[int]int)}
+func prepareAccountRoutingPolicy(channels []*Channel, excluded map[int]bool, base ChannelRoutingPolicy, settings map[int]cachedChannelSetting) (ChannelRoutingPolicy, error) {
+	if len(channels) == 0 {
+		return base, nil
+	}
+	inherited := inheritedAccountIdentityEnabled()
+	var ids []int
 	for _, ch := range channels {
-		if ChannelUsesAccountIdentity(ch) {
-			ids = append(ids, ch.Id)
-			pool[ch.Id] = true
-			p.ranks[ch.Id] = 1000
+		var raw string
+		if ch.Setting != nil {
+			raw = *ch.Setting
 		}
-		p.eligible[ch.Id] = !excluded[ch.Id]
+		var mode string
+		if cached, ok := settings[ch.Id]; ok && cached.valid && cached.raw == raw {
+			mode = cached.setting.ClientIdentityMode
+		} else {
+			mode = ch.GetSetting().ClientIdentityMode
+		}
+		if mode == "per_account" || ((mode == "" || mode == "inherit") && inherited) {
+			ids = append(ids, ch.Id)
+		}
 	}
 	if len(ids) == 0 {
 		return base, nil
+	}
+	pool := make(map[int]bool, len(ids))
+	p := &accountRoutingPolicy{base: base, eligible: make(map[int]bool, len(channels)), ranks: make(map[int]int, len(ids))}
+	for _, id := range ids {
+		pool[id] = true
+		p.ranks[id] = 1000
+	}
+	for _, ch := range channels {
+		p.eligible[ch.Id] = !excluded[ch.Id]
 	}
 	var bindings []ChannelAccountBinding
 	queryIDs := append([]int(nil), ids...)

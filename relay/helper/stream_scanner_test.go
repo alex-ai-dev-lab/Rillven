@@ -619,35 +619,163 @@ func TestStreamScannerHandler_StreamStatus_Timeout(t *testing.T) {
 		common.RelayFirstByteTimeout = oldFirstByteTimeout
 	})
 
-	pr, pw := io.Pipe()
-	go func() {
-		fmt.Fprint(pw, "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n")
-		time.Sleep(10 * time.Second)
-		pw.Close()
-	}()
+	c, _, info := setupStreamTest(t, strings.NewReader(""))
+	info.DisablePing = true
+	upstreamCanceled := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(upstreamCanceled)
+	}))
+	defer server.Close()
+	attemptCtx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	resp, err := server.Client().Do(request)
+	require.NoError(t, err)
+	resp.Body = common.NewCancelOnCloseBody(resp.Body, cancel)
 
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-
-	resp := &http.Response{Body: pr}
-	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
-
-	done := make(chan struct{})
-	go func() {
-		StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {})
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(15 * time.Second):
-		t.Fatal("timed out waiting for stream timeout")
-	}
+	StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {})
 
 	require.NotNil(t, info.StreamStatus)
 	assert.Equal(t, relaycommon.StreamEndReasonTimeout, info.StreamStatus.EndReason)
 	assert.False(t, info.StreamStatus.IsNormalEnd())
+	assert.ErrorIs(t, attemptCtx.Err(), context.Canceled)
+	assert.NoError(t, c.Request.Context().Err())
+	select {
+	case <-upstreamCanceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream did not observe cancellation of the timed out attempt")
+	}
+}
+
+func TestStreamScannerHandler_DownstreamBackpressureIsNotUpstreamIdle(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 1
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	const totalFrames = 40
+	c, resp, info := setupStreamTest(t, strings.NewReader(""))
+	info.DisablePing = true
+	body := &readySSEBody{
+		body:   strings.NewReader(buildSSEBody(totalFrames)),
+		ready:  make(chan struct{}),
+		closed: make(chan struct{}),
+	}
+	resp.Body = body
+	release := make(chan struct{})
+	done := make(chan struct{})
+	var handled int
+	go func() {
+		defer close(done)
+		StreamScannerHandler(c, resp, info, func(_ string, _ *StreamResult) {
+			handled++
+			if handled == 2 {
+				<-release
+			}
+		})
+	}()
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer func() {
+		unblock()
+		<-done
+	}()
+
+	select {
+	case <-body.ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scanner never read enough ready data to fill the downstream queue")
+	}
+	select {
+	case <-body.closed:
+		t.Fatal("upstream closed while the output handler was paused")
+	case <-time.After(1250 * time.Millisecond):
+	}
+	unblock()
+	<-done
+	require.Equal(t, totalFrames, handled)
+	require.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+}
+
+// readySSEBody returns one line per Read and reports when the scanner has
+// read the first frame beyond its available downstream queue space.
+type readySSEBody struct {
+	body   *strings.Reader
+	ready  chan struct{}
+	closed chan struct{}
+	lines  int
+}
+
+func (b *readySSEBody) Read(p []byte) (int, error) {
+	for i := range p {
+		lineByte, err := b.body.ReadByte()
+		if err != nil {
+			return i, err
+		}
+		p[i] = lineByte
+		if lineByte == '\n' {
+			b.lines++
+			if b.lines == 13 {
+				close(b.ready)
+			}
+			return i + 1, nil
+		}
+	}
+	return len(p), nil
+}
+
+func (b *readySSEBody) Close() error {
+	close(b.closed)
+	return nil
+}
+
+func TestStreamScannerHandler_UpstreamBytesCountBeforeLineCompletes(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 1
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	c, resp, info := setupStreamTest(t, strings.NewReader(""))
+	info.DisablePing = true
+	resp.Body = pr
+	firstEvent := make(chan struct{})
+	handlerDone := make(chan struct{})
+	wrote := make(chan error, 1)
+	go func() {
+		defer pw.Close()
+		_, err := io.WriteString(pw, "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n")
+		if err == nil {
+			select {
+			case <-firstEvent:
+			case <-handlerDone:
+				err = io.ErrClosedPipe
+			}
+		}
+		for _, part := range []string{"data: {\"", "choices\":[{\"delta\":", "{\"content\":\"world\"}}]}\n", "data: [DONE]\n"} {
+			if err != nil {
+				break
+			}
+			time.Sleep(400 * time.Millisecond)
+			_, err = io.WriteString(pw, part)
+		}
+		wrote <- err
+	}()
+	var frames []string
+	StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+		frames = append(frames, data)
+		if len(frames) == 1 {
+			close(firstEvent)
+		}
+	})
+	close(handlerDone)
+	require.NoError(t, <-wrote)
+	require.Len(t, frames, 2)
+	require.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
 }
 
 func TestStreamScannerHandler_StreamStatus_FirstByteTimeout(t *testing.T) {
