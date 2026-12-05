@@ -703,10 +703,14 @@ async function runModelPricing(context, user) {
     await page.getByRole('button', { name: 'Switch to JSON' }).click()
     const modelRatio = page.getByLabel('Model ratio')
     const cacheRatio = page.getByLabel('Prompt cache ratio')
+    const saveAll = page.getByRole('button', {
+      name: 'Save all model prices',
+      exact: true,
+    })
 
     await modelRatio.fill('{"broken":}')
     const invalidBefore = bulkRequests.length
-    await page.getByRole('button', { name: 'Save model prices' }).click()
+    await saveAll.click()
     await sleep(500)
     assert(
       bulkRequests.length === invalidBefore,
@@ -717,7 +721,7 @@ async function runModelPricing(context, user) {
     const cacheRatioValue = '{"wave2-model":0.5}'
     await modelRatio.fill(modelRatioValue)
     await cacheRatio.fill(cacheRatioValue)
-    await page.getByRole('button', { name: 'Save model prices' }).click()
+    await saveAll.click()
     await waitForOptionValues(
       context,
       user,
