@@ -86,6 +86,8 @@ type ModelRatioVisualEditorProps = {
   billingExpr: string
   onChange: (field: string, value: string) => void
   onSavePricing: (data: ModelRatioData) => Promise<boolean>
+  isStagedPricing: (name: string) => boolean
+  onChooseModel: (name?: string) => void
   editorRef: RefObject<ModelPricingEditorHandle | null>
   onStagePricing: () => Promise<boolean>
   isSaving: boolean
@@ -216,6 +218,8 @@ export const ModelRatioVisualEditor = memo(
     billingExpr,
     onChange,
     onSavePricing,
+    isStagedPricing,
+    onChooseModel,
     onStagePricing,
     editorRef,
     isSaving,
@@ -429,6 +433,7 @@ export const ModelRatioVisualEditor = memo(
     const handleEdit = useCallback(
       async (model: ModelRow) => {
         if (!(await onStagePricing())) return
+        onChooseModel(model.name)
         setEditData({
           name: model.name,
           price: model.price,
@@ -451,21 +456,23 @@ export const ModelRatioVisualEditor = memo(
         setEditorOpen(true)
         if (isMobile) setSheetOpen(true)
       },
-      [isMobile, onStagePricing]
+      [isMobile, onChooseModel, onStagePricing]
     )
 
     const handleAdd = useCallback(async () => {
       if (!(await onStagePricing())) return
+      onChooseModel()
       setEditData(null)
       setEditorOpen(true)
       if (isMobile) setSheetOpen(true)
-    }, [isMobile, onStagePricing])
+    }, [isMobile, onChooseModel, onStagePricing])
 
     const handleCancel = useCallback(() => {
       setEditData(null)
       setEditorOpen(false)
       setSheetOpen(false)
-    }, [])
+      onChooseModel()
+    }, [onChooseModel])
 
     const handleGlobalFilterChange = useCallback<OnChangeFn<string>>(
       (updater) => {
@@ -758,9 +765,7 @@ export const ModelRatioVisualEditor = memo(
 
     const handleSave = useCallback(
       async (data: ModelRatioData) => {
-        const saved = await onSavePricing(data)
-        if (saved) setEditData(data)
-        return saved
+        return onSavePricing(data)
       },
       [onSavePricing]
     )
@@ -910,6 +915,7 @@ export const ModelRatioVisualEditor = memo(
             {!isMobile && editorOpen ? (
               <ModelPricingEditorPanel
                 onSave={handleSave}
+                isStagedPricing={isStagedPricing}
                 editorRef={editorRef}
                 isSaving={isSaving}
                 onCancel={handleCancel}
@@ -950,6 +956,7 @@ export const ModelRatioVisualEditor = memo(
             open={sheetOpen}
             onOpenChange={setSheetOpen}
             onSave={handleSave}
+            isStagedPricing={isStagedPricing}
             editorRef={editorRef}
             isSaving={isSaving}
             onCancel={handleCancel}
@@ -975,6 +982,8 @@ export const ModelRatioVisualEditor = memo(
       prevProps.billingExpr === nextProps.billingExpr &&
       prevProps.onChange === nextProps.onChange &&
       prevProps.onSavePricing === nextProps.onSavePricing &&
+      prevProps.isStagedPricing === nextProps.isStagedPricing &&
+      prevProps.onChooseModel === nextProps.onChooseModel &&
       prevProps.onStagePricing === nextProps.onStagePricing &&
       prevProps.editorRef === nextProps.editorRef &&
       prevProps.isSaving === nextProps.isSaving

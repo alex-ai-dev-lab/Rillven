@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   useEffect,
+  useId,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -31,7 +32,6 @@ import { AlertTriangle, ChevronDown } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Collapsible,
@@ -63,26 +63,23 @@ import {
   Sheet,
   SheetContent,
   SheetDescription,
-  SheetFooter,
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import {
-  sideDrawerContentClassName,
-  sideDrawerFooterClassName,
-} from '@/components/drawer-layout'
+import { sideDrawerContentClassName } from '@/components/drawer-layout'
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
 import {
   SettingsControlGroup,
   SettingsSwitchField,
 } from '../components/settings-form-layout'
+import { toModelPricingValues } from './model-pricing-draft'
 import { formatPricingNumber } from './pricing-format'
 import { TieredPricingEditor } from './tiered-pricing-editor'
 
 const createModelPricingSchema = (t: (key: string) => string) =>
   z.object({
-    name: z.string().min(1, t('Model name is required')),
+    name: z.string().trim().min(1, t('Model name is required')),
     price: z.string().optional(),
     ratio: z.string().optional(),
     cacheRatio: z.string().optional(),
@@ -107,6 +104,7 @@ type LaneKey =
   | 'audioOutput'
 
 export type ModelRatioData = {
+  hasChanges?: boolean
   name: string
   originalName?: string
   price?: string
@@ -131,11 +129,13 @@ type ModelPricingSheetProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   onSave: (data: ModelRatioData) => Promise<boolean>
+  isStagedPricing: (name: string) => boolean
   editorRef?: Ref<ModelPricingEditorHandle>
   isSaving?: boolean
   onCancel?: () => void
   editData?: ModelRatioData | null
   selectedTargetCount?: number
+  reserveCloseButtonSpace?: boolean
 }
 
 type ModelPricingEditorPanelProps = Omit<
@@ -288,20 +288,6 @@ function createInitialLaneState(data?: ModelRatioData | null) {
   }
 }
 
-function getModeLabel(mode: PricingMode) {
-  if (mode === 'per-request') return 'Per-request'
-  if (mode === 'tiered_expr') return 'Expression'
-  return 'Per-token'
-}
-
-function getModeBadgeVariant(
-  mode: PricingMode
-): 'default' | 'secondary' | 'outline' {
-  if (mode === 'per-request') return 'secondary'
-  if (mode === 'tiered_expr') return 'default'
-  return 'outline'
-}
-
 function buildPreviewRows(
   values: ModelPricingFormValues,
   mode: PricingMode,
@@ -396,6 +382,7 @@ export function ModelPricingSheet({
   open,
   onOpenChange,
   onSave,
+  isStagedPricing,
   editorRef,
   isSaving,
   onCancel,
@@ -407,7 +394,12 @@ export function ModelPricingSheet({
   const description = editData?.name || t('New model')
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!isSaving) onOpenChange(nextOpen)
+      }}
+    >
       <SheetContent
         side='right'
         className={sideDrawerContentClassName('sm:max-w-2xl')}
@@ -418,10 +410,12 @@ export function ModelPricingSheet({
         </SheetHeader>
         <ModelPricingEditorPanel
           onSave={onSave}
+          isStagedPricing={isStagedPricing}
           editorRef={editorRef}
           isSaving={isSaving}
           editData={editData}
           selectedTargetCount={selectedTargetCount}
+          reserveCloseButtonSpace
           onCancel={() => {
             onCancel?.()
             onOpenChange(false)
@@ -435,14 +429,17 @@ export function ModelPricingSheet({
 
 export function ModelPricingEditorPanel({
   onSave,
+  isStagedPricing,
   editorRef,
   isSaving,
   editData,
   selectedTargetCount = 0,
   onCancel,
   className,
+  reserveCloseButtonSpace,
 }: ModelPricingEditorPanelProps) {
   const { t } = useTranslation()
+  const formId = useId()
   const [pricingMode, setPricingMode] = useState<PricingMode>('per-token')
   const [promptPrice, setPromptPrice] = useState('')
   const [lanePrices, setLanePrices] = useState<Record<LaneKey, string>>({
@@ -667,6 +664,15 @@ export function ModelPricingEditorPanel({
     ]
   )
 
+  const missingPromptPrice =
+    pricingMode === 'per-token' &&
+    toNumberOrNull(promptPrice) === null &&
+    laneConfigs.some(({ key }) => laneEnabled[key] && hasValue(lanePrices[key]))
+  const missingAudioPrice =
+    pricingMode === 'per-token' &&
+    laneEnabled.audioOutput &&
+    !hasValue(lanePrices.audioInput)
+
   const warnings = useMemo(() => {
     const nextWarnings: string[] = []
     const hasConflict =
@@ -689,50 +695,30 @@ export function ModelPricingEditorPanel({
       )
     }
 
-    if (
-      pricingMode === 'per-token' &&
-      toNumberOrNull(promptPrice) === null &&
-      laneConfigs.some(
-        ({ key }) => laneEnabled[key] && hasValue(lanePrices[key])
-      )
-    ) {
+    if (missingPromptPrice) {
       nextWarnings.push(
         t('Input price is required before saving dependent prices.')
       )
     }
 
-    if (
-      pricingMode === 'per-token' &&
-      laneEnabled.audioOutput &&
-      !hasValue(lanePrices.audioInput)
-    ) {
+    if (missingAudioPrice) {
       nextWarnings.push(t('Audio output price requires an audio input price.'))
     }
 
     return nextWarnings
-  }, [editData, laneEnabled, lanePrices, pricingMode, promptPrice, t])
+  }, [editData, missingAudioPrice, missingPromptPrice, t])
 
   const buildDraft = (
     values: ModelPricingFormValues
   ): ModelRatioData | null => {
-    if (
-      pricingMode === 'per-token' &&
-      toNumberOrNull(promptPrice) === null &&
-      laneConfigs.some(
-        ({ key }) => laneEnabled[key] && hasValue(lanePrices[key])
-      )
-    ) {
+    if (missingPromptPrice) {
       form.setError('ratio', {
         message: t('Input price is required before saving dependent prices.'),
       })
       return null
     }
 
-    if (
-      pricingMode === 'per-token' &&
-      laneEnabled.audioOutput &&
-      !hasValue(lanePrices.audioInput)
-    ) {
+    if (missingAudioPrice) {
       form.setError('audioRatio', {
         message: t('Audio output price requires an audio input price.'),
       })
@@ -751,6 +737,7 @@ export function ModelPricingEditorPanel({
       imageRatio: values.imageRatio || '',
       audioRatio: values.audioRatio || '',
       audioCompletionRatio: values.audioCompletionRatio || '',
+      hasChanges: canSaveModel,
     }
 
     if (pricingMode === 'tiered_expr') {
@@ -772,11 +759,34 @@ export function ModelPricingEditorPanel({
   }))
 
   const handleSubmit = async (values: ModelPricingFormValues) => {
+    if (!canSaveModel) return
     const data = buildDraft(values)
     if (data && (await onSave(data))) onCancel?.()
   }
 
   const activeName = watchedValues.name || editData?.name || t('New model')
+  let canSaveModel = false
+  if (watchedValues.name.trim() && !missingPromptPrice && !missingAudioPrice) {
+    try {
+      const pricing = toModelPricingValues({
+        ...watchedValues,
+        billingMode: pricingMode,
+        billingExpr,
+        requestRuleExpr,
+      })
+      if (!editData) {
+        canSaveModel = Object.keys(pricing).length > 0
+      } else {
+        const initialPricing = toModelPricingValues(editData)
+        canSaveModel =
+          watchedValues.name.trim() !== editData.name ||
+          JSON.stringify(pricing) !== JSON.stringify(initialPricing) ||
+          isStagedPricing(editData.name)
+      }
+    } catch {
+      // Keep the action disabled while the required expression is incomplete.
+    }
+  }
 
   return (
     <div
@@ -785,9 +795,14 @@ export function ModelPricingEditorPanel({
         className
       )}
     >
-      <div className='border-b p-4'>
-        <div className='flex flex-wrap items-start justify-between gap-3'>
-          <div className='min-w-0'>
+      <div
+        className={cn(
+          'shrink-0 border-b p-4',
+          reserveCloseButtonSpace && 'pr-12'
+        )}
+      >
+        <div className='flex flex-wrap items-center justify-between gap-3'>
+          <div className='min-w-0 flex-1'>
             <h3 className='truncate text-base font-medium'>
               {isEditMode ? t('Edit model pricing') : t('Add model pricing')}
             </h3>
@@ -795,15 +810,22 @@ export function ModelPricingEditorPanel({
               {activeName}
             </p>
           </div>
-          <Badge variant={getModeBadgeVariant(pricingMode)}>
-            {t(getModeLabel(pricingMode))}
-          </Badge>
+          <Button
+            type='submit'
+            form={formId}
+            size='sm'
+            disabled={isSaving || !canSaveModel}
+          >
+            {isSaving ? t('Saving...') : t('Save this model')}
+          </Button>
         </div>
       </div>
 
       <Form {...form}>
         <form
+          id={formId}
           onSubmit={form.handleSubmit(handleSubmit)}
+          inert={isSaving}
           className='flex min-h-0 flex-1 flex-col'
           autoComplete='off'
         >
@@ -992,32 +1014,23 @@ export function ModelPricingEditorPanel({
             </FieldGroup>
           </div>
 
-          <SheetFooter
-            className={sideDrawerFooterClassName(
-              'grid-cols-1 sm:items-center sm:justify-between'
-            )}
-          >
-            <div className='text-muted-foreground text-xs'>
+          <div className='flex shrink-0 items-center justify-between gap-3 border-t p-4'>
+            <span className='text-muted-foreground text-xs'>
               {selectedTargetCount > 0
                 ? t('{{count}} selected targets available for bulk copy.', {
                     count: selectedTargetCount,
                   })
-                : t('Save model prices')}
-            </div>
-            <div className='flex justify-end gap-2'>
-              <Button
-                type='button'
-                variant='outline'
-                onClick={onCancel}
-                disabled={isSaving}
-              >
-                {t('Cancel')}
-              </Button>
-              <Button type='submit' disabled={isSaving}>
-                {isSaving ? t('Saving...') : t('Save model prices')}
-              </Button>
-            </div>
-          </SheetFooter>
+                : null}
+            </span>
+            <Button
+              type='button'
+              variant='outline'
+              onClick={onCancel}
+              disabled={isSaving}
+            >
+              {t('Cancel')}
+            </Button>
+          </div>
         </form>
       </Form>
     </div>

@@ -1,6 +1,14 @@
 /* Copyright (C) 2026 Rillven contributors. SPDX-License-Identifier: AGPL-3.0-or-later */
 import { describe, expect, it } from 'bun:test'
-import { mergePricingDraft, type PricingMaps } from './model-pricing-draft'
+import {
+  mergePricingDraft,
+  pricingOptionKeys,
+  readModelPricing,
+  rebasePricingDraft,
+  toModelPricingValues,
+  type ModelPricingOptions,
+  type PricingMaps,
+} from './model-pricing-draft'
 
 const base = (): PricingMaps => ({
   ModelPrice: '{}',
@@ -54,5 +62,50 @@ describe('pricing save snapshot', () => {
     for (const ratio of ['Infinity', '-1', '4oops']) {
       expect(() => mergePricingDraft(base(), { name: 'new', ratio })).toThrow()
     }
+  })
+  it('rebases unrelated page edits over the per-model save without losing current server pricing', () => {
+    const initial = { ...base(), ExposeRatioEnabled: false }
+    const draft = {
+      ...initial,
+      ModelRatio: '{"staged-name":4,"other":8}',
+      CacheRatio: '{}',
+      ExposeRatioEnabled: true,
+    }
+    const server = {
+      ...base(),
+      ModelPrice: '{"final-name":0}',
+      ModelRatio: '{"other":3,"concurrent":5}',
+      CacheRatio: '{}',
+    }
+    const options = Object.fromEntries(
+      Object.entries(pricingOptionKeys).map(([field, key]) => [
+        key,
+        server[field as keyof PricingMaps],
+      ])
+    ) as ModelPricingOptions
+
+    const result = rebasePricingDraft(
+      initial,
+      draft,
+      options,
+      new Set(['old', 'staged-name', 'final-name'])
+    )
+    expect(readModelPricing(result.baseline, 'final-name')).toEqual({
+      ModelPrice: 0,
+    })
+    expect(readModelPricing(result.draft, 'staged-name')).toEqual({})
+    expect(readModelPricing(result.draft, 'concurrent')).toEqual({
+      ModelRatio: 5,
+    })
+    expect(readModelPricing(result.draft, 'other')).toEqual({ ModelRatio: 8 })
+    expect(result.baseline.ExposeRatioEnabled).toBe(false)
+    expect(result.draft.ExposeRatioEnabled).toBe(true)
+    expect(
+      toModelPricingValues({
+        name: '__proto__',
+        price: '0',
+        billingMode: 'per-request',
+      })
+    ).toEqual({ ModelPrice: 0 })
   })
 })

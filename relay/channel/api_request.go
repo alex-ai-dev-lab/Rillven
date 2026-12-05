@@ -635,6 +635,9 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		}
 		finalBody = normalized
 	}
+	if observer := info.ChannelTestObserver; info.IsChannelTest && observer != nil && observer.OnRequest != nil {
+		observer.OnRequest(finalBody)
+	}
 	profile, profileErr := service.ResolveAttemptClientProfile(c, info, identityPath, finalBody, shouldForceCodexIdentity(info, fullRequestURL))
 	if profileErr != nil {
 		return nil, fmt.Errorf("resolve channel client identity: %w", profileErr)
@@ -944,6 +947,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		} else {
 			resp.Body = rootcommon.NewCancelOnCloseBody(resp.Body, cancel)
 		}
+	}
+	if observer := info.ChannelTestObserver; info.IsChannelTest && observer != nil && observer.OnResponse != nil {
+		observer.OnResponse(resp)
 	}
 
 	service.CaptureUpstreamRequestID(c, resp.Header)

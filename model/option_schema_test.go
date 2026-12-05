@@ -1,6 +1,8 @@
 package model
 
 import (
+	"context"
+	"errors"
 	"os"
 	"testing"
 
@@ -85,6 +87,53 @@ func assertOptionsPrimaryKeyMigration(t *testing.T, db *gorm.DB) {
 	price, ok := ratio_setting.GetModelPrice("priced-model", false)
 	require.True(t, ok)
 	require.Equal(t, 0.8, price)
+	t.Run("transform existing and missing options atomically", testOptionTransformAtomicity)
+}
+
+func testOptionTransformAtomicity(t *testing.T) {
+	const existingKey = "PricingTransformExisting"
+	const missingKey = "PricingTransformMissing"
+	common.OptionMap[missingKey] = "default"
+	require.NoError(t, UpdateOption(existingKey, "before"))
+	transform := func(current map[string]string) (map[string]string, error) {
+		require.Equal(t, "before", current[existingKey])
+		require.Equal(t, "default", current[missingKey])
+		return map[string]string{existingKey: "after", missingKey: "created"}, nil
+	}
+	keys := []string{missingKey, existingKey}
+	assertState := func(previous, created string) {
+		t.Helper()
+		var existing Option
+		require.NoError(t, DB.Where(map[string]any{"key": existingKey}).First(&existing).Error)
+		require.Equal(t, previous, existing.Value)
+		require.Equal(t, previous, common.OptionMap[existingKey])
+		var missing Option
+		err := DB.Where(map[string]any{"key": missingKey}).First(&missing).Error
+		if created == "" {
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			require.Equal(t, "default", common.OptionMap[missingKey])
+			return
+		}
+		require.NoError(t, err)
+		require.Equal(t, created, missing.Value)
+		require.Equal(t, created, common.OptionMap[missingKey])
+	}
+
+	// Force the insert to fail after the sorted update has run. Nothing from
+	// the failed transaction should reach either the database or runtime map.
+	const callbackName = "test:fail-option-create"
+	forcedError := errors.New("forced option insert error")
+	require.NoError(t, DB.Callback().Create().Before("gorm:create").Register(callbackName, func(tx *gorm.DB) {
+		if option, ok := tx.Statement.Dest.(*Option); ok && option.Key == missingKey {
+			tx.AddError(forcedError)
+		}
+	}))
+	err := TransformOptions(context.Background(), keys, transform)
+	require.NoError(t, DB.Callback().Create().Remove(callbackName))
+	require.ErrorIs(t, err, forcedError)
+	assertState("before", "")
+	require.NoError(t, TransformOptions(context.Background(), keys, transform))
+	assertState("after", "created")
 }
 
 func TestOptionsPrimaryKeyPreservesSQLiteReferencesAndMetadata(t *testing.T) {

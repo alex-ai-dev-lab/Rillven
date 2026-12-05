@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -16,7 +18,11 @@ import (
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	sqlitedriver "github.com/glebarez/go-sqlite"
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Option struct {
@@ -233,7 +239,9 @@ func RunOptionSync(ctx context.Context, frequency int) {
 			return
 		case <-ticker.C:
 			common.SysLog("syncing options from database")
+			optionUpdateMutex.Lock()
 			loadOptionsFromDatabase()
+			optionUpdateMutex.Unlock()
 		}
 	}
 }
@@ -259,23 +267,32 @@ func UpdateOptionsBulk(values map[string]string) error {
 }
 
 func persistOptionValues(values map[string]string) error {
-	optionUpdateMutex.Lock()
-	defer optionUpdateMutex.Unlock()
-
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	return persistOptionChanges(context.Background(), keys, nil, func(map[string]string) (map[string]string, error) {
+		return values, nil
+	})
+}
 
-	previous := make(map[string]string, len(keys))
-	var existing []*Option
-	if err := DB.Where(map[string]any{"key": keys}).Find(&existing).Error; err != nil {
-		return err
-	}
-	for _, option := range existing {
-		previous[option.Key] = option.Value
-	}
+// TransformOptions reads and updates a set of related options in the same
+// transaction. The transform may be rerun after concurrent writes and must
+// return changes only to the selected keys, without external side effects.
+func TransformOptions(ctx context.Context, keys []string, transform func(map[string]string) (map[string]string, error)) error {
+	return persistOptionChanges(ctx, keys, &sql.TxOptions{Isolation: sql.LevelSerializable}, transform)
+}
+
+// ErrOptionWriteConflict means the options kept changing during save; no
+// changes from this request were committed.
+var ErrOptionWriteConflict = errors.New("options changed concurrently")
+
+func persistOptionChanges(ctx context.Context, keys []string, isolation *sql.TxOptions, transform func(map[string]string) (map[string]string, error)) error {
+	optionUpdateMutex.Lock()
+	defer optionUpdateMutex.Unlock()
+
+	keys = append([]string(nil), keys...)
+	sort.Strings(keys)
 	previousOptionMap := make(map[string]string, len(keys))
 	common.OptionMapRWMutex.RLock()
 	for _, key := range keys {
@@ -285,25 +302,76 @@ func persistOptionValues(values map[string]string) error {
 	}
 	common.OptionMapRWMutex.RUnlock()
 
-	if err := DB.Transaction(func(tx *gorm.DB) error {
-		for _, key := range keys {
-			option := Option{Key: key}
-			if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
+	var previous, changes map[string]string
+	var changedKeys []string
+	for attempt := 1; ; attempt++ {
+		err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			query := tx.Where(map[string]any{"key": keys}).Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}})
+			if isolation != nil {
+				query = lockForUpdate(query)
+			}
+			var existing []Option
+			if err := query.Find(&existing).Error; err != nil {
 				return err
 			}
-			option.Value = values[key]
-			if err := tx.Save(&option).Error; err != nil {
+			previous = make(map[string]string, len(existing))
+			current := make(map[string]string, len(keys))
+			for _, key := range keys {
+				current[key] = previousOptionMap[key]
+			}
+			for _, option := range existing {
+				previous[option.Key] = option.Value
+				current[option.Key] = option.Value
+			}
+			var err error
+			changes, err = transform(current)
+			if err != nil {
 				return err
 			}
+			changedKeys = changedKeys[:0]
+			for _, key := range keys {
+				if _, ok := changes[key]; ok {
+					changedKeys = append(changedKeys, key)
+				}
+			}
+			if len(changedKeys) != len(changes) {
+				return errors.New("option update contains keys outside the selected options")
+			}
+			for _, key := range changedKeys {
+				option := Option{Key: key, Value: changes[key]}
+				if isolation == nil {
+					option.Value = ""
+					if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
+						return err
+					}
+					option.Value = changes[key]
+					if err := tx.Save(&option).Error; err != nil {
+						return err
+					}
+				} else if _, exists := previous[key]; exists {
+					if err := tx.Model(&option).Update("value", option.Value).Error; err != nil {
+						return err
+					}
+				} else if err := tx.Create(&option).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		}, isolation)
+		if err == nil {
+			break
 		}
-		return nil
-	}); err != nil {
-		return err
+		if isolation == nil || !isRetryableOptionWrite(err) {
+			return err
+		}
+		if attempt == 3 {
+			return ErrOptionWriteConflict
+		}
 	}
 
-	for _, key := range keys {
-		if err := updateOptionMap(key, values[key]); err != nil {
-			rollbackErr := rollbackOptionValues(keys, previous, previousOptionMap)
+	for _, key := range changedKeys {
+		if err := updateOptionMap(key, changes[key]); err != nil {
+			rollbackErr := rollbackOptionValues(changedKeys, previous, previousOptionMap)
 			if rollbackErr != nil {
 				return fmt.Errorf("apply option %q failed: %w; rollback failed: %v", key, err, rollbackErr)
 			}
@@ -312,6 +380,23 @@ func persistOptionValues(values map[string]string) error {
 	}
 
 	return nil
+}
+
+func isRetryableOptionWrite(err error) bool {
+	var sqliteErr *sqlitedriver.Error
+	if errors.As(err, &sqliteErr) {
+		// SQLITE_BUSY, including extended codes such as SQLITE_BUSY_SNAPSHOT.
+		return sqliteErr.Code()&0xff == 5
+	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) {
+		return mysqlErr.Number == 1062 || mysqlErr.Number == 1205 || mysqlErr.Number == 1213
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "23505" || pgErr.Code == "40001" || pgErr.Code == "40P01"
+	}
+	return false
 }
 
 func rollbackOptionValues(keys []string, previous, previousOptionMap map[string]string) error {

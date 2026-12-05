@@ -35,11 +35,20 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { resetModelRatios } from '../api'
+import { resetModelRatios, saveModelPricing } from '../api'
 import { SettingsPageActionsPortal } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOptionsBulk } from '../hooks/use-update-option'
+import type { SystemOptionsResponse } from '../types'
 import { GroupRatioForm } from './group-ratio-form'
+import {
+  pricingOptionKeys,
+  readModelPricing,
+  rebasePricingDraft,
+  toModelPricingValues,
+  type ModelPricingRevision,
+} from './model-pricing-draft'
+import type { ModelRatioData } from './model-pricing-sheet'
 import { ModelRatioForm } from './model-ratio-form'
 import { OfficialPriceSyncPanel } from './official-price-sync-panel'
 import { ToolPriceSettings } from './tool-price-settings'
@@ -608,11 +617,6 @@ export function RatioSettingsCard({
         BillingExpr: normalizeJsonString(values.BillingExpr),
       }
 
-      const apiKeyMap: Record<string, string> = {
-        BillingMode: 'billing_setting.billing_mode',
-        BillingExpr: 'billing_setting.billing_expr',
-      }
-
       const updates = (
         Object.keys(normalized) as Array<keyof ModelFormValues>
       ).filter(
@@ -626,7 +630,7 @@ export function RatioSettingsCard({
 
       const options = Object.fromEntries(
         updates.map((key) => [
-          apiKeyMap[key as string] || (key as string),
+          key === 'ExposeRatioEnabled' ? key : pricingOptionKeys[key],
           normalized[key],
         ])
       )
@@ -635,6 +639,69 @@ export function RatioSettingsCard({
       modelForm.reset(values)
     },
     [t, updateOptionsBulk, modelForm]
+  )
+
+  const getModelRevision = useCallback((name: string) => {
+    const values = readModelPricing(modelNormalizedDefaults.current, name)
+    return Object.keys(values).length ? { name, values } : undefined
+  }, [])
+
+  const saveOneModel = useCallback(
+    async (
+      data: ModelRatioData,
+      revision: ModelPricingRevision | undefined
+    ) => {
+      const values = toModelPricingValues(data)
+      const previous = modelNormalizedDefaults.current
+      // Validate all draft maps before committing the isolated model change.
+      readModelPricing(modelForm.getValues(), data.name)
+      await queryClient.cancelQueries({ queryKey: ['system-options'] })
+      const persisted = await saveModelPricing({
+        name: data.name,
+        original_name: revision?.name,
+        values,
+        expected: revision?.values,
+      })
+      const { baseline, draft } = rebasePricingDraft(
+        previous,
+        modelForm.getValues(),
+        persisted,
+        new Set([data.name, data.originalName, revision?.name])
+      )
+      const normalized = { ...baseline }
+      modelForm.reset(baseline)
+      for (const key of Object.keys(pricingOptionKeys) as Array<
+        keyof typeof pricingOptionKeys
+      >) {
+        normalized[key] = normalizeJsonString(baseline[key])
+        if (draft[key] !== baseline[key]) {
+          modelForm.setValue(key, draft[key], { shouldDirty: true })
+        }
+      }
+      if (draft.ExposeRatioEnabled !== baseline.ExposeRatioEnabled) {
+        modelForm.setValue('ExposeRatioEnabled', draft.ExposeRatioEnabled, {
+          shouldDirty: true,
+        })
+      }
+      modelNormalizedDefaults.current = normalized
+      queryClient.setQueryData<SystemOptionsResponse>(
+        ['system-options'],
+        (options) => {
+          if (!options) return options
+          const settings = new Map(
+            options.data.map(({ key, value }) => [key, value])
+          )
+          for (const [key, value] of Object.entries(persisted))
+            settings.set(key, value)
+          return {
+            ...options,
+            data: [...settings].map(([key, value]) => ({ key, value })),
+          }
+        }
+      )
+      toast.success(t('Model price saved'), { id: 'system-settings-mutation' })
+    },
+    [modelForm, queryClient, t]
   )
 
   const saveGroupRatios = useCallback(
@@ -706,6 +773,8 @@ export function RatioSettingsCard({
           draftRef={modelDraftRef}
           form={modelForm}
           onSave={saveModelRatios}
+          onSaveModel={saveOneModel}
+          getModelRevision={getModelRevision}
           onReset={handleResetRatios}
           isSaving={updateOptionsBulk.isPending}
           isResetting={resetMutation.isPending}

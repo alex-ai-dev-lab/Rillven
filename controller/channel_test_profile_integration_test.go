@@ -104,7 +104,7 @@ func TestAutomaticChannelTestOnlyAutoDisabledAndPerChannelPrompt(t *testing.T) {
 	require.NoError(t, db.First(&recovered, channels[1].Id).Error)
 	require.Equal(t, common.ChannelStatusEnabled, recovered.Status)
 	// 手动单测不受自动测试筛选影响，且仍使用该渠道自己的提示词。
-	result := testChannel(channels[0], 1, "", "openai", false)
+	result := testChannelAttempt(context.Background(), channels[0], 1, "", "openai", common.GetPointer(false), nil)
 	require.NoError(t, result.localErr)
 	require.Nil(t, result.newAPIError)
 	mu.Lock()
@@ -122,7 +122,7 @@ func TestAutomaticChannelTestOnlyAutoDisabledAndPerChannelPrompt(t *testing.T) {
 
 func TestChannelTestAntiPoisonKeepsAdministratorPrompt(t *testing.T) {
 	for _, endpoint := range []string{"openai", "openai-response", "anthropic", "gemini"} {
-		request := buildTestRequest("test", endpoint, &model.Channel{}, false, "NEWAPI_TEST_unique", "请计算 2+2")
+		request := buildTestRequest("test", endpoint, false, "NEWAPI_TEST_unique", "请计算 2+2")
 		encoded, err := common.Marshal(request)
 		require.NoError(t, err)
 		require.Contains(t, string(encoded), "请计算 2+2")

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -180,6 +181,7 @@ type RelayInfo struct {
 	SubscriptionAmountUsedAfterPreConsume     int64
 	IsClaudeBetaQuery                         bool // /v1/messages?beta=true
 	IsChannelTest                             bool // channel test request
+	ChannelTestObserver                       *ChannelTestObserver
 	RetryIndex                                int
 	LastError                                 *types.NewAPIError
 	RuntimeHeadersOverride                    map[string]interface{}
@@ -265,6 +267,14 @@ type RelayInfo struct {
 	*ResponsesUsageInfo
 	*ChannelMeta
 	*TaskRelayInfo
+}
+
+// ChannelTestObserver captures an administrative probe without settling it as a
+// customer request. The request preview is observed before identity injection.
+type ChannelTestObserver struct {
+	OnRequest  func([]byte)
+	OnResponse func(*http.Response)
+	Usage      *dto.Usage
 }
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {

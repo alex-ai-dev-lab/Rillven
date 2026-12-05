@@ -9,5 +9,7 @@
 - Anti-Poison 在管理员提示词后追加 nonce 校验要求，不再要求只回答 nonce。非文本测试同样使用配置提示词，但保持原有 nonce 协议适用范围。
 - `ChannelTestSetting.auto_test_only_auto_disabled` 默认 `false`。开启后仅自动 scheduler 筛选 AutoDisabled；手动测试不受该开关限制。原有时间窗、周期、允许自动恢复设置继续生效。
 - 本地配置、数据库读取或不支持的端点错误不能视为成功，不能据此自动恢复渠道。
+- 常规渠道测试复用业务 HTTP 的协议转换和出站身份准备，以实际转发为诊断基准。
+  测试请求仍隔离账本、扣费和原生 Responses WebSocket，并保留独立的 compaction 检测。
 
 验证覆盖旧 SQLite 表加列、CRUD、默认项唯一性、引用拒删、并发引用与删除、各渠道实际 HTTP 请求内容、Enabled 零自动调用、AutoDisabled 恢复和 Anti-Poison 保留管理员语义。MySQL/PostgreSQL 共用测试入口，执行证据记录在任务文件。

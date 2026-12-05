@@ -227,7 +227,7 @@ func probeResponsesCompactionCapabilityModelContext(ctx context.Context, channel
 	var probeErrors []error
 
 	legacyResult := runResponsesCapabilityProbe(ctx, func() testResult {
-		return testChannelContext(ctx, channel, testUserID, modelName, string(constant.EndpointTypeOpenAIResponseCompact), false)
+		return testChannelAttempt(ctx, channel, testUserID, modelName, string(constant.EndpointTypeOpenAIResponseCompact), nil, nil)
 	})
 	if err := observeResponsesCapabilityProbeResult(channel, modelName, service.ResponsesCapabilityAttempt{
 		Kind: dto.ResponsesCompactEndpoint, UsedLegacy: true, Source: "probe",
@@ -240,7 +240,7 @@ func probeResponsesCompactionCapabilityModelContext(ctx context.Context, channel
 		probeErrors = append(probeErrors, fmt.Errorf("native request: %w", err))
 	} else {
 		nativeResult := runResponsesCapabilityProbe(ctx, func() testResult {
-			return testChannelWithRequestContext(ctx, channel, testUserID, modelName, string(constant.EndpointTypeOpenAIResponse), false, &channelTestRequestOverride{
+			return testChannelAttempt(ctx, channel, testUserID, modelName, string(constant.EndpointTypeOpenAIResponse), nil, &channelTestRequestOverride{
 				Request: nativeRequest, Kind: dto.ResponsesCompactionTrigger,
 			})
 		})
@@ -256,7 +256,7 @@ func probeResponsesCompactionCapabilityModelContext(ctx context.Context, channel
 			probeErrors = append(probeErrors, fmt.Errorf("native stream request: %w", buildErr))
 		} else {
 			streamResult = runResponsesCapabilityProbe(ctx, func() testResult {
-				return testChannelWithRequestContext(ctx, channel, testUserID, modelName, string(constant.EndpointTypeOpenAIResponse), true, &channelTestRequestOverride{
+				return testChannelAttempt(ctx, channel, testUserID, modelName, string(constant.EndpointTypeOpenAIResponse), nil, &channelTestRequestOverride{
 					Request: streamRequest, Kind: dto.ResponsesCompactionTrigger, IsStream: true,
 				})
 			})
@@ -280,7 +280,7 @@ func probeResponsesCompactionCapabilityModelContext(ctx context.Context, channel
 				probeErrors = append(probeErrors, fmt.Errorf("continuation request: %w", buildErr))
 			} else {
 				continuationResult := runResponsesCapabilityProbe(ctx, func() testResult {
-					return testChannelWithRequestContext(ctx, channel, testUserID, modelName, string(constant.EndpointTypeOpenAIResponse), false, &channelTestRequestOverride{
+					return testChannelAttempt(ctx, channel, testUserID, modelName, string(constant.EndpointTypeOpenAIResponse), nil, &channelTestRequestOverride{
 						Request: continuationRequest, Kind: dto.ResponsesCompactedContextContinuation,
 					})
 				})
@@ -453,7 +453,7 @@ func testSingleChannelWithRetries(ctx context.Context, channel *model.Channel, t
 			return
 		}
 		tStart := time.Now()
-		lastResult = testChannelContext(ctx, channel, testUserID, "", "", shouldUseStreamForAutomaticChannelTest(channel))
+		lastResult = testChannelAttempt(ctx, channel, testUserID, "", "", nil, nil)
 		elapsed := time.Since(tStart).Milliseconds()
 		lastElapsed = elapsed
 		if ctx.Err() != nil {

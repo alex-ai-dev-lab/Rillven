@@ -19,6 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/api'
 import { unwrapApiResponse } from '@/lib/api-errors'
 import type {
+  ModelPricingOptions,
+  SaveModelPricingRequest,
+} from './models/model-pricing-draft'
+import type {
   ConfirmPaymentComplianceResponse,
   DeleteLogsResponse,
   FetchUpstreamRatiosRequest,
@@ -67,6 +71,13 @@ export async function updateSystemOptionsBulk(
     SYSTEM_SETTINGS_REQUEST_CONFIG
   )
   return unwrapApiResponse(res.data)
+}
+
+export async function saveModelPricing(request: SaveModelPricingRequest) {
+  const res = await api.put<
+    UpdateOptionResponse & { data: ModelPricingOptions }
+  >('/api/option/model_pricing', request, SYSTEM_SETTINGS_REQUEST_CONFIG)
+  return unwrapApiResponse(res.data).data
 }
 
 export async function confirmPaymentCompliance() {

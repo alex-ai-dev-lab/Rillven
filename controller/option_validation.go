@@ -468,6 +468,15 @@ func validateOptionValues(values map[string]string) error {
 			if err := ratio_setting.CheckGroupRatio(value); err != nil {
 				return err
 			}
+		case "ModelPrice", "ModelRatio", "CompletionRatio", "CacheRatio":
+			if err := validateJSONFloatMap(value); err != nil {
+				return fmt.Errorf("模型定价设置失败（%s）: %w", key, err)
+			}
+		case billingModeOptionKey, billingExprOptionKey:
+			var parsed map[string]string
+			if err := common.UnmarshalJsonStr(value, &parsed); err != nil {
+				return fmt.Errorf("模型定价设置失败（%s）: %w", key, err)
+			}
 		case "ImageRatio":
 			if err := validateJSONFloatMap(value); err != nil {
 				return fmt.Errorf("图片倍率设置失败: %w", err)

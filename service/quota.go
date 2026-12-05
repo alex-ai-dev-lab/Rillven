@@ -297,6 +297,10 @@ func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData)
 }
 
 func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent string) {
+	if observer := relayInfo.ChannelTestObserver; relayInfo.IsChannelTest && observer != nil {
+		observer.Usage = usage
+		return
+	}
 	billingModel := relayInfo.BillingModel()
 
 	var tieredUsedVars map[string]bool

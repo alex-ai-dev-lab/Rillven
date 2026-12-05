@@ -46,7 +46,11 @@ import {
   SettingsSwitchItem,
 } from '../components/settings-form-layout'
 import { SettingsPageActionsPortal } from '../components/settings-page-context'
-import { mergePricingDraft } from './model-pricing-draft'
+import {
+  mergePricingDraft,
+  readModelPricing,
+  type ModelPricingRevision,
+} from './model-pricing-draft'
 import type {
   ModelPricingEditorHandle,
   ModelRatioData,
@@ -71,6 +75,11 @@ type ModelRatioFormProps = {
   draftRef?: Ref<{ stage(): Promise<boolean> }>
   form: UseFormReturn<ModelFormValues>
   onSave: (values: ModelFormValues) => Promise<void>
+  onSaveModel: (
+    data: ModelRatioData,
+    revision: ModelPricingRevision | undefined
+  ) => Promise<void>
+  getModelRevision: (name: string) => ModelPricingRevision | undefined
   onReset: () => void
   isSaving: boolean
   isResetting: boolean
@@ -80,6 +89,8 @@ export const ModelRatioForm = memo(function ModelRatioForm({
   draftRef,
   form,
   onSave,
+  onSaveModel,
+  getModelRevision,
   onReset,
   isSaving,
   isResetting,
@@ -87,28 +98,55 @@ export const ModelRatioForm = memo(function ModelRatioForm({
   const { t } = useTranslation()
   const [editMode, setEditMode] = useState<'visual' | 'json'>('visual')
   const editorRef = useRef<ModelPricingEditorHandle>(null)
+  const stagedRevisions = useRef(
+    new Map<string, ModelPricingRevision | undefined>()
+  )
+  const openModel = useRef<{ name?: string; revision?: ModelPricingRevision }>(
+    {}
+  )
   const submitting = useRef(false)
   const [submittingEditor, setSubmittingEditor] = useState(false)
-
-  const prepareSnapshot = useCallback(
-    async (edited?: ModelRatioData) => {
-      const active = edited ?? (await editorRef.current?.snapshot())
-      if (active === null) return null
-      const snapshot = active
-        ? mergePricingDraft(form.getValues(), active)
-        : form.getValues()
-      for (const [key, value] of Object.entries(snapshot)) {
-        form.setValue(key as keyof ModelFormValues, value, {
-          shouldDirty: true,
-        })
-      }
-      // The parent now owns the renamed draft, including after a failed save.
-      // A subsequent snapshot must not mistake that same draft for a collision.
-      editorRef.current?.markStaged()
-      return (await form.trigger()) ? snapshot : null
-    },
-    [form]
+  const isStagedPricing = useCallback(
+    (name: string) => stagedRevisions.current.has(name),
+    []
   )
+  const chooseModel = useCallback(
+    (name?: string) => {
+      if (!name) {
+        openModel.current = {}
+        return
+      }
+      const revision = stagedRevisions.current.has(name)
+        ? stagedRevisions.current.get(name)
+        : getModelRevision(name)
+      openModel.current = { name, revision }
+    },
+    [getModelRevision]
+  )
+
+  const prepareSnapshot = useCallback(async () => {
+    const active = await editorRef.current?.snapshot()
+    if (active === null) return null
+    const snapshot = active?.hasChanges
+      ? mergePricingDraft(form.getValues(), active)
+      : form.getValues()
+    for (const [key, value] of Object.entries(snapshot)) {
+      form.setValue(key as keyof ModelFormValues, value, {
+        shouldDirty: true,
+      })
+    }
+    if (active?.hasChanges) {
+      if (active.originalName && active.originalName !== active.name) {
+        stagedRevisions.current.delete(active.originalName)
+      }
+      openModel.current.name = active.name
+      stagedRevisions.current.set(active.name, openModel.current.revision)
+    }
+    // The parent now owns the renamed draft, including after a failed save.
+    // A subsequent snapshot must not mistake that same draft for a collision.
+    editorRef.current?.markStaged()
+    return (await form.trigger()) ? snapshot : null
+  }, [form])
 
   const stagePricing = useCallback(async () => {
     try {
@@ -125,15 +163,45 @@ export const ModelRatioForm = memo(function ModelRatioForm({
 
   useImperativeHandle(draftRef, () => ({ stage: stagePricing }), [stagePricing])
 
-  const saveAll = useCallback(
-    async (edited?: ModelRatioData) => {
+  const saveAll = useCallback(async () => {
+    if (submitting.current || isSaving) return false
+    submitting.current = true
+    setSubmittingEditor(true)
+    try {
+      const snapshot = await prepareSnapshot()
+      if (!snapshot) return false
+      await onSave(snapshot)
+      stagedRevisions.current.clear()
+      const { name } = openModel.current
+      if (name) {
+        const values = readModelPricing(snapshot, name)
+        openModel.current.revision = Object.keys(values).length
+          ? { name, values }
+          : undefined
+      }
+      return true
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? t(error.message)
+          : t('Failed to save settings'),
+        { id: 'system-settings-mutation' }
+      )
+      return false
+    } finally {
+      submitting.current = false
+      setSubmittingEditor(false)
+    }
+  }, [isSaving, onSave, prepareSnapshot, t])
+
+  const saveModel = useCallback(
+    async (data: ModelRatioData) => {
       if (submitting.current || isSaving) return false
       submitting.current = true
       setSubmittingEditor(true)
       try {
-        const snapshot = await prepareSnapshot(edited)
-        if (!snapshot) return false
-        await onSave(snapshot)
+        await onSaveModel(data, openModel.current.revision)
+        if (data.originalName) stagedRevisions.current.delete(data.originalName)
         return true
       } catch (error) {
         toast.error(
@@ -148,7 +216,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
         setSubmittingEditor(false)
       }
     },
-    [isSaving, onSave, prepareSnapshot, t]
+    [isSaving, onSaveModel, t]
   )
 
   const handleFieldChange = useCallback(
@@ -209,14 +277,16 @@ export const ModelRatioForm = memo(function ModelRatioForm({
             onClick={() => void saveAll()}
             disabled={isSaving || submittingEditor}
           >
-            {isSaving ? t('Saving...') : t('Save model prices')}
+            {isSaving ? t('Saving...') : t('Save all model prices')}
           </Button>
         </SettingsPageActionsPortal>
         {editMode === 'visual' ? (
           <div className='space-y-6'>
             <ModelRatioVisualEditor
               editorRef={editorRef}
-              onSavePricing={saveAll}
+              onSavePricing={saveModel}
+              isStagedPricing={isStagedPricing}
+              onChooseModel={chooseModel}
               onStagePricing={stagePricing}
               isSaving={isSaving || submittingEditor}
               modelPrice={form.watch('ModelPrice')}

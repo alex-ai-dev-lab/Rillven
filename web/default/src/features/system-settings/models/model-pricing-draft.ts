@@ -15,6 +15,36 @@ export type PricingMaps = {
   BillingExpr: string
 }
 
+export const pricingOptionKeys = {
+  ModelPrice: 'ModelPrice',
+  ModelRatio: 'ModelRatio',
+  CacheRatio: 'CacheRatio',
+  CreateCacheRatio: 'CreateCacheRatio',
+  CompletionRatio: 'CompletionRatio',
+  ImageRatio: 'ImageRatio',
+  AudioRatio: 'AudioRatio',
+  AudioCompletionRatio: 'AudioCompletionRatio',
+  BillingMode: 'billing_setting.billing_mode',
+  BillingExpr: 'billing_setting.billing_expr',
+} as const satisfies Record<keyof PricingMaps, string>
+
+type PricingField = keyof PricingMaps
+type PricingValue = number | string
+export type ModelPricingValues = Partial<Record<PricingField, PricingValue>>
+export type ModelPricingRevision = { name: string; values: ModelPricingValues }
+export type ModelPricingOptions = Record<
+  (typeof pricingOptionKeys)[PricingField],
+  string
+>
+export type SaveModelPricingRequest = {
+  name: string
+  original_name?: string
+  values: ModelPricingValues
+  expected?: ModelPricingValues
+}
+
+const pricingFields = Object.keys(pricingOptionKeys) as PricingField[]
+
 const numericFields = {
   ModelPrice: 'price',
   ModelRatio: 'ratio',
@@ -26,6 +56,17 @@ const numericFields = {
   AudioCompletionRatio: 'audioCompletionRatio',
 } as const
 
+function parsePricingMap(value: string): Record<string, PricingValue> {
+  const parsed: unknown = JSON.parse(value || '{}')
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid model pricing JSON')
+  }
+  return Object.assign(
+    Object.create(null) as Record<string, PricingValue>,
+    parsed
+  )
+}
+
 // Build one snapshot before any React/form update. Invalid JSON must not turn
 // an existing price map into an empty map, and an explicit zero is a price.
 export function mergePricingDraft<T extends PricingMaps>(
@@ -36,18 +77,8 @@ export function mergePricingDraft<T extends PricingMaps>(
   const next = { ...base }
   const name = data.name.trim()
   if (!name) throw new Error('Model name is required')
-  const maps = {} as Record<keyof PricingMaps, Record<string, number | string>>
-  for (const field of [
-    ...Object.keys(numericFields),
-    'BillingMode',
-    'BillingExpr',
-  ] as Array<keyof PricingMaps>) {
-    const value: unknown = JSON.parse(base[field] || '{}')
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      throw new Error('Invalid model pricing JSON')
-    }
-    maps[field] = { ...value } as Record<string, number | string>
-  }
+  const maps = {} as Record<PricingField, Record<string, PricingValue>>
+  for (const field of pricingFields) maps[field] = parsePricingMap(base[field])
   const renamed =
     targets.length === 1 &&
     targets[0] === data.name &&
@@ -87,8 +118,53 @@ export function mergePricingDraft<T extends PricingMaps>(
       maps.BillingExpr[target] = expression
     }
   }
-  for (const field of Object.keys(maps) as Array<keyof PricingMaps>) {
+  for (const field of pricingFields) {
     next[field] = JSON.stringify(maps[field], null, 2)
   }
   return next
+}
+
+export function readModelPricing(
+  base: PricingMaps,
+  model: string
+): ModelPricingValues {
+  const values: ModelPricingValues = {}
+  for (const field of pricingFields) {
+    const map = parsePricingMap(base[field])
+    if (Object.hasOwn(map, model)) values[field] = map[model]
+  }
+  return values
+}
+
+export function toModelPricingValues(data: ModelRatioData): ModelPricingValues {
+  const empty = Object.fromEntries(
+    pricingFields.map((field) => [field, '{}'])
+  ) as PricingMaps
+  return readModelPricing(mergePricingDraft(empty, data), data.name.trim())
+}
+
+export function rebasePricingDraft<T extends PricingMaps>(
+  previous: T,
+  draft: T,
+  persisted: ModelPricingOptions,
+  savedNames: ReadonlySet<string | undefined>
+): { baseline: T; draft: T } {
+  const nextBase = { ...previous }
+  const nextDraft = { ...draft }
+  for (const field of pricingFields) {
+    const oldMap = parsePricingMap(previous[field])
+    const draftMap = parsePricingMap(draft[field])
+    const persistedMap = parsePricingMap(persisted[pricingOptionKeys[field]])
+    nextBase[field] = JSON.stringify(persistedMap, null, 2)
+    for (const name of new Set([
+      ...Object.keys(oldMap),
+      ...Object.keys(draftMap),
+    ])) {
+      if (savedNames.has(name) || draftMap[name] === oldMap[name]) continue
+      if (Object.hasOwn(draftMap, name)) persistedMap[name] = draftMap[name]
+      else delete persistedMap[name]
+    }
+    nextDraft[field] = JSON.stringify(persistedMap, null, 2)
+  }
+  return { baseline: nextBase, draft: nextDraft }
 }
