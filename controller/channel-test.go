@@ -726,6 +726,7 @@ func runChannelRelayTest(c *gin.Context, capture *limitedTestCapture, syntheticR
 		return fail(types.NewError(err, types.ErrorCodeGenRelayInfoFailed))
 	}
 	info.IsChannelTest = true
+	info.ChannelTestSyntheticHeaders = true
 	info.InitChannelMeta(c)
 	if err := attachTestBillingRequestInput(info, request); err != nil {
 		return fail(types.NewError(err, types.ErrorCodeJsonMarshalFailed))

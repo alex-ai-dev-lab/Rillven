@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -136,6 +137,62 @@ func TestChannelTestSharesRelayPreparation(t *testing.T) {
 			require.NoError(t, db.First(&billed, 1).Error)
 			require.Less(t, billed.Quota, user.Quota)
 		})
+	}
+}
+
+func TestInteractiveChannelTestUsesSyntheticClientHeaders(t *testing.T) {
+	db := setupEmptyStreamRecoveryDB(t)
+	seedRecoveryPrincipal(t, db)
+	require.NoError(t, db.AutoMigrate(&model.ChannelTestPrompt{}))
+	capturedHeaders := make(chan http.Header, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedHeaders <- r.Header.Clone()
+		writeBridgeFixture(t, w, "anthropic", true, 2)
+	}))
+	t.Cleanup(upstream.Close)
+
+	channel := recoveryIntegrationChannel(8332, "synthetic header fixture", upstream.URL, 1, failoverTestModel)
+	channel.Type = constant.ChannelTypeAnthropic
+	channel.HeaderOverride = common.GetPointer(`{
+		"regex:(?i)^(x-app|x-admin-only)$":"",
+		"X-Probe-Version":"{client_header:Anthropic-Version}",
+		"X-Probe-Admin":"{client_header:X-Admin-Only}",
+		"X-Probe-Authorization":"{client_header:Authorization}",
+		"X-Probe-Cookie":"{client_header:Cookie}"
+	}`)
+	channel.SetSetting(dto.ChannelSettings{AntiPoisonEnabled: common.GetPointer(false)})
+	require.NoError(t, db.Create(channel).Error)
+
+	engine := gin.New()
+	engine.GET("/api/channel/test/:id", func(c *gin.Context) {
+		c.Set("id", 1)
+		TestChannel(c)
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/channel/test/8332?endpoint_type=anthropic&stream=true", nil)
+	request.Header.Set("X-Admin-Only", "admin trace")
+	request.Header.Set("X-App", "admin app")
+	request.Header.Set("Anthropic-Version", "admin version")
+	request.Header.Set("Authorization", "Bearer fake-admin-token")
+	request.AddCookie(&http.Cookie{Name: "session", Value: "fake-admin-cookie"})
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code)
+	require.True(t, gjson.Get(response.Body.String(), "success").Bool(), response.Body.String())
+	// The interactive route records the test time asynchronously using the test DB.
+	require.Eventually(t, func() bool {
+		var stored model.Channel
+		return db.First(&stored, channel.Id).Error == nil && stored.TestTime > 0
+	}, time.Second, 10*time.Millisecond)
+	select {
+	case headers := <-capturedHeaders:
+		require.Equal(t, "cli", headers.Get("X-App"))
+		require.Equal(t, channelTestClaudeVersion, headers.Get("X-Probe-Version"))
+		require.Empty(t, headers.Get("X-Admin-Only"))
+		require.Empty(t, headers.Get("X-Probe-Admin"))
+		require.Empty(t, headers.Get("X-Probe-Authorization"))
+		require.Empty(t, headers.Get("X-Probe-Cookie"))
+	default:
+		t.Fatal("channel test did not send an upstream request")
 	}
 }
 

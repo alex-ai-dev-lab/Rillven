@@ -181,6 +181,7 @@ type RelayInfo struct {
 	SubscriptionAmountUsedAfterPreConsume     int64
 	IsClaudeBetaQuery                         bool // /v1/messages?beta=true
 	IsChannelTest                             bool // channel test request
+	ChannelTestSyntheticHeaders               bool // Probe headers were generated independently of the triggering request.
 	ChannelTestObserver                       *ChannelTestObserver
 	RetryIndex                                int
 	LastError                                 *types.NewAPIError
