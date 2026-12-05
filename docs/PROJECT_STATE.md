@@ -2,7 +2,16 @@
 
 更新日期：2026-12-05。源码状态以 Git 提交和工作树改动为准，生产镜像与验收范围以对应部署归档为准。
 
-## 上游与同类网关复审（本地主分支）
+## 渠道测试与单模型定价保存（已部署）
+
+渠道测试弹窗默认开启流式，可手动关闭。常规测试复用实际 HTTP 转发的协议转换、
+合成客户端请求头规则及 `install_id` 替换，继续隔离管理端凭据与计费。
+模型定价编辑器支持独立保存单个模型、保留其他草稿和提示并发冲突，整页保存仍可用。
+源码 `c5d509d27647` 通过完整 Actions 并发布双架构镜像。生产 `rillven:sha-c5d509d27647`
+在原 `:1443` 入口提供原生 HTTPS，SQLite 检查和新旧静态资源核对通过。旧实例排空达到退出期限，
+切换期间公网入口中断 335.761 秒。[部署归档](../tasks/archive/2026-12-channel-test-and-pricing-save.md)
+
+## 上游与同类网关复审（已进入远端主分支）
 
 定向阅读了 63 个去重实现仓库，适配 Playground 账号隔离、Claude 缓存计量及混合内容、
 Anthropic 空模型目录、SSE 识别与流生命周期、上游错误体回收，并减少暂存语义分类和候选路由
@@ -10,13 +19,13 @@ Anthropic 空模型目录、SSE 识别与流生命周期、上游错误体回收
 [处置表](../UPSTREAM_PORTS.md)、[ADR-027](decisions/027-playground-accounts-and-relay-read-lifecycle.md)
 及[本地核查与未验证范围](../tasks/archive/2026-12-upstream-and-peer-review.md)。
 
-## 原生 HTTPS（已部署）
+## 原生 HTTPS（首次生产部署）
 
 主业务端口支持 `TLS_CERT_FILE` / `TLS_KEY_FILE`，成对加载证书；原生 HTTPS
 默认 Secure Cookie，容器健康检查验证证书。提供显式代理信任和历史分包目录
 配置，沿用既有业务和退出流程。源码 `4698816ff1c4` 已通过完整 Actions 并发布
-双架构镜像，生产 `rillven:sha-4698816ff1c4` 原生监听 `:1443`；原会话密钥、
-状态 keyring 和数据库保留。两组各 1,224 次探测零失败，104.46 秒跨切换 HTTPS
+双架构镜像，`rillven:sha-4698816ff1c4` 接管生产原生 HTTPS `:1443`，保留原会话密钥、
+状态 keyring 和数据库。两组各 1,224 次探测零失败，104.46 秒跨切换 HTTPS
 下载完整校验通过，旧实例已退出。旧版停机时的任务池期限及 outbox 状态见
 [部署归档](../tasks/archive/2026-12-native-https.md)、[ADR-026](decisions/026-native-https.md)。
 
