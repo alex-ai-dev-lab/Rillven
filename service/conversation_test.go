@@ -13,6 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/responsebridge"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -182,4 +184,31 @@ func TestManagedConversationRejectsTamperedOwnership(t *testing.T) {
 	node.ChannelID++
 	_, err = turn.replay(context.Background(), node)
 	require.Error(t, err, "binding metadata is authenticated with the ciphertext")
+}
+
+func TestManagedConversationAcceptsBridgedStream(t *testing.T) {
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+	attempt := &conversationAttempt{turn: &ConversationTurn{Managed: true, ResponseID: "resp_fixture", Settings: operation_setting.GetConversationRecoverySetting()}}
+	for _, raw := range []string{
+		`{"tool_calls":[{"index":7,"id":"a","function":{"name":"search","arguments":"{"}}]}`,
+		`{"content":"checking"}`,
+		`{"tool_calls":[{"index":2,"function":{"arguments":"{}"}}]}`,
+		`{"tool_calls":[{"index":7,"function":{"arguments":"}"}},{"index":2,"id":"b","function":{"name":"lookup"}}]}`,
+	} {
+		var delta dto.ChatCompletionsStreamResponseChoiceDelta
+		require.NoError(t, common.UnmarshalJsonStr(raw, &delta))
+		chunk := &dto.ChatCompletionsStreamResponse{Id: "chatcmpl-upstream", Model: "fixture", Choices: []dto.ChatCompletionsStreamResponseChoice{{Delta: delta}}}
+		require.NoError(t, responsebridge.EmitChatChunk(c, nil, chunk))
+	}
+	require.NoError(t, responsebridge.CompleteChatStream(c, nil, &dto.Usage{TotalTokens: 3}, "tool_calls"))
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		if data, ok := strings.CutPrefix(line, "data: "); ok {
+			_, err := attempt.ObserveResponse([]byte(data), true)
+			require.NoError(t, err)
+		}
+	}
+	require.NoError(t, attempt.ValidateResponse())
+	require.Len(t, attempt.output, 3)
 }

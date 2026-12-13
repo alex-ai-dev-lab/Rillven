@@ -466,6 +466,11 @@ func SetApiRouter(router *gin.Engine) {
 			vendorRoute.DELETE("/:id", controller.DeleteVendorMeta)
 		}
 
+		// Price actions authenticate independently; stacking AdminAuth and
+		// RootAuth would charge the same request twice against panel limits.
+		apiRouter.GET("/models/setup/preview", middleware.RootAuth(), controller.PreviewModelSetup)
+		apiRouter.POST("/models/setup", middleware.RootAuth(), controller.CreateModelSetup)
+		apiRouter.PUT("/models/:id/base-pricing", middleware.RootAuth(), controller.SaveModelBasePricing)
 		modelsRoute := apiRouter.Group("/models")
 		modelsRoute.Use(middleware.AdminAuth())
 		{
@@ -474,6 +479,8 @@ func SetApiRouter(router *gin.Engine) {
 			modelsRoute.GET("/missing", controller.GetMissingModels)
 			modelsRoute.GET("/", controller.GetAllModelsMeta)
 			modelsRoute.GET("/search", controller.SearchModelsMeta)
+			modelsRoute.GET("/:id/configuration", controller.GetModelConfiguration)
+			modelsRoute.PATCH("/:id/configuration", controller.PatchModelConfiguration)
 			modelsRoute.GET("/:id", controller.GetModelMeta)
 			modelsRoute.POST("/", controller.CreateModelMeta)
 			modelsRoute.PUT("/", controller.UpdateModelMeta)

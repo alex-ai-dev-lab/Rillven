@@ -16,9 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -37,12 +37,18 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { ErrorState } from '@/components/error-state'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { LoadingState } from '@/components/loading-state'
-import { buildSetupPayload, getSetupStatus, submitSetup } from './api'
+import { buildSetupPayload, readWizardStatus, submitSetup } from './api'
 import { AdminStep } from './components/admin-step'
 import { CompleteStep } from './components/complete-step'
 import { DatabaseStep } from './components/database-step'
 import { StepNavigation } from './components/step-navigation'
 import { UsageModeStep } from './components/usage-mode-step'
+import {
+  attemptSetup,
+  requiresStatusCheck,
+  setupNoticeText,
+  type SetupNotice,
+} from './setup-outcome'
 import type { SetupFormValues, SetupStatus } from './types'
 
 const STEPS = [
@@ -82,7 +88,8 @@ export function SetupWizard() {
 
   const form = useForm<SetupFormValues>({
     defaultValues: DEFAULT_FORM_VALUES,
-    mode: 'onBlur',
+    // Step navigation validates manually. Keep errors on blur until an edit.
+    mode: 'onSubmit',
   })
 
   const watchedValues = form.watch()
@@ -94,95 +101,78 @@ export function SetupWizard() {
     refetch,
   } = useQuery({
     queryKey: ['setup-status'],
-    queryFn: getSetupStatus,
+    queryFn: readWizardStatus,
+    enabled: !setupStatus,
     retry: false,
   })
 
-  const mutation = useMutation({
-    mutationKey: ['setup-submit'],
-    mutationFn: submitSetup,
-    onSuccess: async (response) => {
-      if (response.success) {
-        toast.success(t('System initialized successfully! Redirecting…'))
-        await queryClient.invalidateQueries({ queryKey: ['setup-status'] })
-        setTimeout(() => {
-          navigate({ to: '/' })
-        }, 1200)
-      } else {
-        toast.error(
-          response.message || t('Initialization failed, please try again.')
-        )
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState<SetupNotice>()
+  const locked = useRef(false)
+  const done = useRef(false)
+  const active = useRef(true)
+  const focusStep = useRef(false)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const message = useRef<HTMLDivElement>(null)
+  const actions = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
+    }
+  }, [])
+
+  const finish = useCallback(
+    (confirmedWrite: boolean) => {
+      if (done.current || !active.current) return
+      done.current = true
+      if (confirmedWrite) {
+        toast.success(t('System initialized successfully! Redirecting…'), {
+          style: { marginTop: '3.5rem' },
+        })
       }
+      void queryClient.invalidateQueries({
+        queryKey: ['setup-status'],
+        refetchType: 'none',
+      })
+      void navigate({ to: '/', replace: true })
     },
-    onError: () => {
-      toast.error(t('Failed to initialize system'))
-    },
-  })
+    [navigate, queryClient, t]
+  )
 
   useEffect(() => {
-    if (!statusResponse) return
-
-    if (!statusResponse.success) {
-      toast.error(statusResponse.message || t('Failed to load setup status'))
-      return
-    }
-
+    if (!statusResponse?.success || !statusResponse.data) return
     const status = statusResponse.data
-    if (!status) return
-
-    if (status.status) {
-      navigate({ to: '/' })
+    if (status.status === true) {
+      finish(false)
       return
     }
-
+    if (setupStatus || status.status !== false) return
     setSetupStatus(status)
-    setCurrentStep(0)
-
-    // Pre-fill usage mode if backend echoes it
-    if (status.SelfUseModeEnabled) {
-      form.setValue('usageMode', 'self', {
-        shouldDirty: false,
-        shouldTouch: false,
-        shouldValidate: false,
-      })
-    } else if (status.DemoSiteEnabled) {
-      form.setValue('usageMode', 'demo', {
-        shouldDirty: false,
-        shouldTouch: false,
-        shouldValidate: false,
-      })
-    } else {
-      form.setValue('usageMode', 'external', {
-        shouldDirty: false,
-        shouldTouch: false,
-        shouldValidate: false,
-      })
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusResponse, navigate, form])
+    form.setValue(
+      'usageMode',
+      status.SelfUseModeEnabled
+        ? 'self'
+        : status.DemoSiteEnabled
+          ? 'demo'
+          : 'external'
+    )
+  }, [statusResponse, finish, setupStatus, form])
 
   useEffect(() => {
-    if (!setupStatus) return
+    if (!focusStep.current) return
+    focusStep.current = false
+    heading.current?.focus({ preventScroll: true })
+    heading.current?.scrollIntoView({ block: 'nearest' })
+  }, [currentStep])
 
-    // Reset admin fields when backend reports they are already initialized
-    if (setupStatus.root_init) {
-      form.setValue('username', '', {
-        shouldDirty: false,
-        shouldTouch: false,
-        shouldValidate: false,
-      })
-      form.setValue('password', '', {
-        shouldDirty: false,
-        shouldTouch: false,
-        shouldValidate: false,
-      })
-      form.setValue('confirmPassword', '', {
-        shouldDirty: false,
-        shouldTouch: false,
-        shouldValidate: false,
-      })
-    }
-  }, [setupStatus, form])
+  useEffect(() => {
+    if (!notice || busy) return
+    actions.current?.scrollIntoView({ block: 'nearest' })
+    message.current?.focus({ preventScroll: true })
+    message.current?.scrollIntoView({ block: 'nearest' })
+  }, [notice, busy])
 
   const currentStepComponent = useMemo(() => {
     if (currentStep === 0) {
@@ -210,29 +200,38 @@ export function SetupWizard() {
     const confirmPassword = form.getValues('confirmPassword')?.trim()
 
     if (!username) {
-      form.setError('username', {
-        type: 'manual',
-        message: t('Please enter an administrator username'),
-      })
-      toast.error(t('Please enter an administrator username'))
+      form.setError(
+        'username',
+        {
+          type: 'manual',
+          message: 'Please enter an administrator username',
+        },
+        { shouldFocus: true }
+      )
       return false
     }
 
     if (!password || password.length < 8) {
-      form.setError('password', {
-        type: 'manual',
-        message: t('Password must be at least 8 characters'),
-      })
-      toast.error(t('Password must be at least 8 characters'))
+      form.setError(
+        'password',
+        {
+          type: 'manual',
+          message: 'Password must be at least 8 characters',
+        },
+        { shouldFocus: true }
+      )
       return false
     }
 
     if (password !== confirmPassword) {
-      form.setError('confirmPassword', {
-        type: 'manual',
-        message: t('Passwords do not match'),
-      })
-      toast.error(t('Passwords do not match'))
+      form.setError(
+        'confirmPassword',
+        {
+          type: 'manual',
+          message: 'Passwords do not match',
+        },
+        { shouldFocus: true }
+      )
       return false
     }
 
@@ -242,66 +241,90 @@ export function SetupWizard() {
   const validateUsageModeStep = () => {
     const usageMode = form.getValues('usageMode')
     if (!usageMode) {
-      form.setError('usageMode', {
-        type: 'manual',
-        message: t('Select a usage mode to continue'),
-      })
-      toast.error(t('Select a usage mode to continue'))
+      form.setError(
+        'usageMode',
+        {
+          type: 'manual',
+          message: 'Select a usage mode to continue',
+        },
+        { shouldFocus: true }
+      )
       return false
     }
     return true
   }
 
+  const checkOnly = requiresStatusCheck(notice)
   const handleNextStep = () => {
+    if (locked.current || done.current) return
     if (currentStep === 1 && !validateAdminStep()) return
     if (currentStep === 2 && !validateUsageModeStep()) return
-
+    focusStep.current = true
     setCurrentStep((step) => Math.min(step + 1, STEPS.length - 1))
   }
 
   const handlePreviousStep = () => {
+    if (locked.current || done.current || checkOnly) return
+    setNotice(undefined)
+    focusStep.current = true
     setCurrentStep((step) => Math.max(step - 1, 0))
   }
 
   const handleSubmit = async () => {
-    const adminValid = validateAdminStep()
-    const usageValid = validateUsageModeStep()
-    if (!adminValid || !usageValid) return
-
-    const payload = buildSetupPayload(
-      form.getValues(),
-      Boolean(setupStatus?.root_init)
+    if (!setupStatus || locked.current || done.current) return
+    if (!checkOnly && (!validateAdminStep() || !validateUsageModeStep())) return
+    locked.current = true
+    setBusy(true)
+    const result = await attemptSetup(
+      notice,
+      navigator.onLine !== false,
+      readWizardStatus,
+      () =>
+        submitSetup(buildSetupPayload(form.getValues(), setupStatus.root_init))
     )
-
-    mutation.mutate(payload)
+    if (!active.current) return
+    if (result.kind === 'complete') {
+      finish(!checkOnly)
+      return
+    }
+    locked.current = false
+    setBusy(false)
+    setNotice(result)
   }
 
+  const statusFailed =
+    !setupStatus &&
+    !isLoading &&
+    (isError ||
+      !statusResponse?.success ||
+      typeof statusResponse.data?.status !== 'boolean')
+
   return (
-    <div className='bg-muted/40 relative min-h-svh py-10'>
-      <div className='absolute top-4 right-4 sm:top-6 sm:right-6'>
+    <div className='bg-muted/40 relative min-h-svh py-4 lg:py-10 [@media(max-height:899px)]:py-3'>
+      <div className='absolute top-3 right-3 z-10 sm:top-4 sm:right-4'>
         <LanguageSwitcher />
       </div>
-      <div className='container mx-auto flex max-w-5xl flex-col gap-8 px-4 sm:px-6'>
-        <div className='flex flex-col items-center gap-3'>
-          <div className='relative h-12 w-12'>
+      <div className='container mx-auto flex max-w-5xl flex-col gap-4 px-3 sm:px-6 lg:gap-8 [@media(max-height:899px)]:gap-3'>
+        <div className='flex items-center gap-3 pe-14 lg:flex-col lg:pe-0 [@media(max-height:899px)]:flex-row [@media(max-height:899px)]:pe-14'>
+          <div className='relative size-9 shrink-0 lg:size-12'>
             {systemConfigLoading ? (
               <Skeleton className='absolute inset-0 rounded-full' />
             ) : (
               <img
                 src={logo}
                 alt={t('System logo')}
-                className='h-12 w-12 rounded-full object-cover shadow-sm'
+                className='size-full rounded-full object-cover shadow-sm'
               />
             )}
           </div>
           {systemConfigLoading ? (
             <Skeleton className='h-7 w-40' />
           ) : (
-            <h1 className='text-2xl font-semibold tracking-tight'>
+            <h1 className='text-lg font-semibold tracking-tight wrap-anywhere lg:text-2xl'>
               {t('Initialize')} {systemName}
             </h1>
           )}
-          <p className='text-muted-foreground text-center text-sm sm:text-base'>
+          <p className='text-muted-foreground text-center text-base max-lg:sr-only [@media(max-height:899px)]:sr-only'>
             {t(
               'Follow the guided steps to prepare your workspace before the first login.'
             )}
@@ -309,7 +332,7 @@ export function SetupWizard() {
         </div>
 
         <Card className='shadow-lg'>
-          <CardHeader className='space-y-2'>
+          <CardHeader className='space-y-2 max-lg:sr-only [@media(max-height:899px)]:sr-only'>
             <CardTitle className='text-xl font-semibold'>
               {t('System setup wizard')}
             </CardTitle>
@@ -318,16 +341,19 @@ export function SetupWizard() {
             </CardDescription>
           </CardHeader>
 
-          <CardContent className='space-y-6'>
-            <ol className='grid gap-3 sm:grid-cols-4'>
+          <CardContent className='space-y-4 px-3 sm:px-5 lg:space-y-6'>
+            <ol className='grid gap-3 lg:grid-cols-4 [@media(max-height:899px)]:grid-cols-1'>
               {STEPS.map((step, index) => {
                 const isActive = currentStep === index
                 const isCompleted = currentStep > index
                 return (
                   <li
                     key={step.titleKey}
+                    aria-current={isActive ? 'step' : undefined}
                     className={cn(
-                      'rounded-xl border p-3',
+                      'min-w-0 rounded-xl border p-3',
+                      !isActive &&
+                        'max-lg:sr-only [@media(max-height:899px)]:sr-only',
                       isActive && 'border-primary ring-primary/20 ring-2',
                       !isActive &&
                         isCompleted &&
@@ -338,18 +364,26 @@ export function SetupWizard() {
                     <div className='flex items-start gap-3'>
                       <span
                         className={cn(
-                          'flex size-6 items-center justify-center rounded-md border text-xs font-semibold',
+                          'flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded-md border px-1.5 text-xs font-semibold',
                           isActive || isCompleted
                             ? 'border-primary bg-primary text-primary-foreground'
                             : 'border-muted-foreground/40 text-muted-foreground'
                         )}
                       >
                         {index + 1}
+                        <span className='lg:sr-only [@media(max-height:899px)]:not-sr-only'>
+                          {' '}
+                          / {STEPS.length}
+                        </span>
                       </span>
                       <div className='space-y-1'>
-                        <p className='text-sm font-semibold'>
+                        <h2
+                          ref={isActive ? heading : undefined}
+                          tabIndex={isActive ? -1 : undefined}
+                          className='focus:ring-ring scroll-my-3 rounded text-sm font-semibold wrap-anywhere outline-none focus:ring-2 focus:ring-offset-2'
+                        >
                           {t(step.titleKey)}
-                        </p>
+                        </h2>
                         <p className='text-muted-foreground text-xs'>
                           {t(step.descriptionKey)}
                         </p>
@@ -360,40 +394,51 @@ export function SetupWizard() {
               })}
             </ol>
 
-            {
-              <>
-                {isLoading ? (
-                  <LoadingState message={t('Loading setup status…')} />
-                ) : null}
-                {!isLoading && isError ? (
-                  <ErrorState
-                    title={t('We could not load the setup status.')}
-                    onRetry={() => refetch()}
-                  />
-                ) : null}
-                {!isLoading && !isError ? (
-                  <Form {...form}>
-                    <form
-                      className='space-y-6'
-                      onSubmit={(event) => event.preventDefault()}
-                    >
-                      {currentStepComponent}
-                    </form>
-                  </Form>
-                ) : null}
-              </>
-            }
+            {!setupStatus && !statusFailed && (
+              <LoadingState message={t('Loading setup status…')} />
+            )}
+            {statusFailed && (
+              <ErrorState
+                title={t('We could not load the setup status.')}
+                onRetry={() => refetch()}
+              />
+            )}
+            {setupStatus && (
+              <Form {...form}>
+                <form
+                  className='space-y-6'
+                  onSubmit={(event) => event.preventDefault()}
+                >
+                  {currentStepComponent}
+                </form>
+              </Form>
+            )}
+            {notice && !busy && (
+              <div
+                role='group'
+                ref={message}
+                aria-label={setupNoticeText(notice, t)}
+                tabIndex={-1}
+                className='bg-muted text-foreground focus:ring-ring scroll-my-3 rounded-lg p-3 text-sm wrap-anywhere outline-none focus:ring-2 focus:ring-offset-2'
+              >
+                {setupNoticeText(notice, t)}
+              </div>
+            )}
           </CardContent>
-
-          {!isLoading && !isError && (
-            <CardFooter className='w-full justify-end border-t'>
+          {setupStatus && (
+            <CardFooter
+              ref={actions}
+              className='w-full justify-end border-t p-3 sm:p-5'
+            >
               <StepNavigation
                 currentStep={currentStep}
                 totalSteps={STEPS.length}
                 onBack={handlePreviousStep}
                 onNext={handleNextStep}
                 onSubmit={handleSubmit}
-                isSubmitting={mutation.isPending}
+                isSubmitting={busy}
+                checkOnly={checkOnly}
+                resubmit={notice?.kind === 'incomplete'}
               />
             </CardFooter>
           )}

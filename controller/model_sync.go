@@ -17,7 +17,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
 // 上游地址
@@ -411,7 +410,10 @@ func SyncUpstreamModels(c *gin.Context) {
 			newVendorID := ensureVendorID(up.VendorName, vendorByName, vendorIDCache, &createdVendors)
 
 			// 应用字段覆盖（事务）
-			_ = model.DB.Transaction(func(tx *gorm.DB) error {
+			_, _, err := (model.ModelChange{ID: local.Id, Edit: func(local *model.Model) error {
+				if local.ModelName != ow.ModelName || local.SyncOfficial == 0 {
+					return errors.New("model changed")
+				}
 				needUpdate := false
 				if containsField(ow.Fields, "description") {
 					local.Description = up.Description
@@ -438,15 +440,14 @@ func SyncUpstreamModels(c *gin.Context) {
 					needUpdate = true
 				}
 				if !needUpdate {
-					return nil
+					return errors.New("no fields selected")
 				}
-				if err := tx.Save(&local).Error; err != nil {
-					return err
-				}
+				return nil
+			}}).Save(c.Request.Context())
+			if err == nil {
 				updatedModels++
 				updatedList = append(updatedList, ow.ModelName)
-				return nil
-			})
+			}
 		}
 	}
 

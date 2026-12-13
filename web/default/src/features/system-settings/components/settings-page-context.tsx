@@ -94,7 +94,7 @@ export function SettingsPageActionsPortal(
     useContext(SettingsPageContext)
 
   const content = (
-    <div className='flex flex-wrap items-center justify-end gap-2'>
+    <div className='flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2'>
       {props.children}
     </div>
   )
@@ -103,12 +103,7 @@ export function SettingsPageActionsPortal(
 
   if (!actionsContainer) return content
 
-  return (
-    <>
-      <div aria-hidden='true' className='h-9' />
-      {createPortal(content, actionsContainer)}
-    </>
-  )
+  return createPortal(content, actionsContainer)
 }
 
 type SettingsPageFormActionsProps = {
@@ -124,7 +119,10 @@ type SettingsPageFormActionsProps = {
   saveButtonRef?: RefObject<HTMLButtonElement | null>
 }
 
-export function SettingsPageFormActions(props: SettingsPageFormActionsProps) {
+export function SettingsPageFormActions({
+  saveButtonRef,
+  ...props
+}: SettingsPageFormActionsProps) {
   const { t } = useTranslation()
   const saveLabel = props.isSaving
     ? (props.savingLabel ?? 'Saving...')
@@ -145,7 +143,7 @@ export function SettingsPageFormActions(props: SettingsPageFormActionsProps) {
         </Button>
       )}
       <Button
-        ref={props.saveButtonRef}
+        ref={saveButtonRef}
         type='button'
         size='sm'
         onClick={props.onSave}

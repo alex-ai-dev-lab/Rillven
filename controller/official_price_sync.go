@@ -11,7 +11,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
 // Official model-price sync.
@@ -150,66 +149,72 @@ func replaceOfficialRatioField(current map[string]float64, raw any, officialMode
 	return merged, changed
 }
 
-func updateFloatOption(key string, values map[string]float64, updater func(string) error) error {
-	jsonStr, err := common.Marshal(values)
-	if err != nil {
-		return err
-	}
-	if err := model.UpdateOption(key, string(jsonStr)); err != nil {
-		return err
-	}
-	return updater(string(jsonStr))
-}
-
-// applyOfficialPricing aligns local pricing maps with models.dev official
-// prices for every official model, while preserving custom local-only models.
+// Merge into the latest committed maps under the same ordered option
+// locks as single-model edits. The upstream owns only its named models;
+// metadata sync flags have never opted a model out of official pricing.
 func applyOfficialPricing(converted map[string]any) (int, error) {
 	officialModels := officialModelSet(converted)
 	if len(officialModels) == 0 {
 		return 0, fmt.Errorf("official models.dev payload did not include official model names")
 	}
-
+	fields := map[string]string{
+		"ModelRatio": "model_ratio", "CompletionRatio": "completion_ratio",
+		"CacheRatio": "cache_ratio", "CreateCacheRatio": "create_cache_ratio",
+	}
+	keys := make([]string, 0, len(fields))
+	for k, field := range fields {
+		if _, ok := converted[field]; ok {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return 0, nil
+	}
 	changedTotal := 0
-	if raw, ok := converted["model_ratio"]; ok {
-		cur, changed := replaceOfficialRatioField(ratio_setting.GetModelRatioCopy(), raw, officialModels)
-		if changed > 0 {
-			changedTotal += changed
-			if err := updateFloatOption("ModelRatio", cur, ratio_setting.UpdateModelRatioByJSONString); err != nil {
-				return changedTotal, err
+	err := model.TransformOptions(context.Background(), keys, func(current map[string]string) (map[string]string, error) {
+		changedTotal = 0
+		changes := make(map[string]string)
+		for _, key := range keys {
+			raw := current[key]
+			if raw == "" {
+				raw = "{}"
 			}
-		}
-	}
-
-	if raw, ok := converted["completion_ratio"]; ok {
-		cur, changed := replaceOfficialRatioField(ratio_setting.GetCompletionRatioCopy(), raw, officialModels)
-		if changed > 0 {
-			changedTotal += changed
-			if err := updateFloatOption("CompletionRatio", cur, ratio_setting.UpdateCompletionRatioByJSONString); err != nil {
-				return changedTotal, err
+			entries, err := common.DecodeUniqueJSONObject([]byte(raw))
+			if err != nil {
+				return nil, err
 			}
-		}
-	}
-
-	if raw, ok := converted["cache_ratio"]; ok {
-		cur, changed := replaceOfficialRatioField(ratio_setting.GetCacheRatioCopy(), raw, officialModels)
-		if changed > 0 {
-			changedTotal += changed
-			if err := updateFloatOption("CacheRatio", cur, ratio_setting.UpdateCacheRatioByJSONString); err != nil {
-				return changedTotal, err
+			var values map[string]float64
+			if err := common.UnmarshalJsonStr(raw, &values); err != nil {
+				return nil, err
 			}
-		}
-	}
-
-	if raw, ok := converted["create_cache_ratio"]; ok {
-		cur, changed := replaceOfficialRatioField(ratio_setting.GetCreateCacheRatioCopy(), raw, officialModels)
-		if changed > 0 {
-			changedTotal += changed
-			if err := updateFloatOption("CreateCacheRatio", cur, ratio_setting.UpdateCreateCacheRatioByJSONString); err != nil {
-				return changedTotal, err
+			updated, n := replaceOfficialRatioField(values, converted[fields[key]], officialModels)
+			if n == 0 {
+				continue
 			}
+			// Preserve raw numbers belonging to other models.
+			for name := range officialModels {
+				if v, ok := updated[name]; ok {
+					encoded, err := common.Marshal(v)
+					if err != nil {
+						return nil, err
+					}
+					entries[name] = encoded
+				} else {
+					delete(entries, name)
+				}
+			}
+			encoded, err := common.Marshal(entries)
+			if err != nil {
+				return nil, err
+			}
+			changes[key] = string(encoded)
+			changedTotal += n
 		}
+		return changes, nil
+	})
+	if err != nil {
+		return 0, err
 	}
-
 	return changedTotal, nil
 }
 

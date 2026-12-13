@@ -479,6 +479,12 @@ func GetCompletionRatioInfo(name string) CompletionRatioInfo {
 	}
 }
 
+// DefaultCompletionRatio resolves the built-in rule independently of any
+// cached explicit override. Management uses a separately read DB snapshot.
+func DefaultCompletionRatio(name string) (float64, bool) {
+	return getHardcodedCompletionModelRatio(FormatMatchingModelName(name))
+}
+
 func getHardcodedCompletionModelRatio(name string) (float64, bool) {
 
 	isReservedModel := strings.HasSuffix(name, "-all") || strings.HasSuffix(name, "-gizmo-*")

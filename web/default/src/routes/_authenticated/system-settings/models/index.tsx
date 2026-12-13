@@ -23,6 +23,9 @@ export const Route = createFileRoute('/_authenticated/system-settings/models/')(
   {
     beforeLoad: () => {
       throw redirect({
+        replace: true,
+        search: true,
+        hash: true,
         to: '/system-settings/models/$section',
         params: { section: MODELS_DEFAULT_SECTION },
       })

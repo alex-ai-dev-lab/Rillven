@@ -58,6 +58,7 @@ const authenticatedCases = [
   ['channels', '/channels'],
   ['usage-logs', '/usage-logs/common'],
   ['system-settings', '/system-settings'],
+  ['settings-site-info', '/system-settings/site/system-info'],
   ['channel-create', '/channels/new'],
 ]
 
@@ -374,7 +375,7 @@ async function auditPage(context, testCase, theme, viewportName, authRequired) {
 
     const currentURL = page.url()
     const currentPathname = normalizePathname(new URL(currentURL).pathname)
-    const expectedPathname = normalizePathname(id === 'system-settings' ? '/system-settings/site/system-info' : route)
+    const expectedPathname = normalizePathname(route)
     if (currentPathname !== expectedPathname) {
       failures.push({
         label,
@@ -704,6 +705,11 @@ async function auditRecoveryCases(browser) {
   return passed
 }
 
+const protectedSettingsPaths = ['/system-settings', '/system-settings/site', '/system-settings/billing/model-pricing']
+const deniedMenus = ['/channels','/users','/subscriptions', ...protectedSettingsPaths,'/group-settings']
+const deniedRoutes = ['/channels', ...protectedSettingsPaths, '/group-settings']
+const roleCaseCount = deniedMenus.length + deniedRoutes.length
+
 async function auditUserRoles(browser) {
   const rootContext = await createContext(browser, 'light', {width:1440,height:1000})
   const userContext = await createContext(browser, 'light', {width:1440,height:1000})
@@ -722,18 +728,17 @@ async function auditUserRoles(browser) {
     attachDiagnostics(page, 'ordinary-user-roles')
     await page.goto(`${baseURL}/wallet`, {waitUntil:'domcontentloaded'})
     await waitForSurface(page)
-    const deniedMenus = ['/channels','/users','/subscriptions','/system-settings/site','/group-settings']
     for (const href of deniedMenus) {
       if (await page.locator(`.snowapi-astryx-side-nav a[href="${href}"]`).count()) failures.push({label:'ordinary-user-roles',type:'privileged-menu-visible',href})
       else passed += 1
     }
-    for (const route of ['/channels','/system-settings/site','/group-settings']) {
+    for (const route of deniedRoutes) {
       await page.goto(`${baseURL}${route}`, {waitUntil:'domcontentloaded'})
       await waitForSurface(page)
       if (normalizePathname(new URL(page.url()).pathname) !== '/403') failures.push({label:'ordinary-user-roles',type:'privileged-route-accessible',route})
       else passed += 1
     }
-    observations.push({type:'role-checks',passed,total:8})
+    observations.push({type:'role-checks',passed,total:roleCaseCount})
     await page.close()
   } finally {
     await userContext.close()
@@ -773,7 +778,7 @@ async function main() {
     const recoveryCasesPassed = await auditRecoveryCases(browser)
 
     const summary = {
-      roleCases: 8,
+      roleCases: roleCaseCount,
       roleCasesPassed,
       recoveryCases: 4,
       recoveryCasesPassed,

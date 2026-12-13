@@ -266,7 +266,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 
 		info.RecordUpstreamJSONModel(jsonData)
-		logger.LogDebug(c, "requestBody: %s", jsonData)
+		logger.LogDebug(c, "responses request JSON bytes: %d", len(jsonData))
 		body, size, getBody, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())

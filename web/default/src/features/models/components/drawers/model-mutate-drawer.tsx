@@ -16,1345 +16,716 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useState, useCallback, useMemo } from 'react'
-import * as z from 'zod'
-import { useForm } from 'react-hook-form'
-import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, Loader2 } from 'lucide-react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
+import { useBlocker, useNavigate } from '@tanstack/react-router'
+import { Loader2, ArrowUpRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible'
-import {
-  Form,
-  FormControl,
-  FormDescription,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import {
   Sheet,
-  SheetClose,
   SheetContent,
-  SheetDescription,
   SheetFooter,
   SheetHeader,
   SheetTitle,
+  SheetDescription,
 } from '@/components/ui/sheet'
-import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { canEditModelPricing, validateEndpoints } from '../../lib'
 import {
-  SideDrawerSection,
-  sideDrawerContentClassName,
-  sideDrawerFooterClassName,
-  sideDrawerFormClassName,
-  sideDrawerHeaderClassName,
-  sideDrawerSwitchItemClassName,
-} from '@/components/drawer-layout'
-import { JsonEditor } from '@/components/json-editor'
-import { TagInput } from '@/components/tag-input'
-import { getSystemOptions } from '@/features/system-settings/api'
-import { getOptionValue } from '@/features/system-settings/hooks/use-system-options'
-import { useUpdateOption } from '@/features/system-settings/hooks/use-update-option'
-import { normalizeJsonString } from '@/features/system-settings/models/utils'
-import type { ModelSettings } from '@/features/system-settings/types'
-import { safeJsonParse } from '@/features/system-settings/utils/json-parser'
-import { createModel, updateModel, getModel, getVendors } from '../../api'
-import { getNameRuleOptions, ENDPOINT_TEMPLATES } from '../../constants'
-import {
-  modelsQueryKeys,
-  vendorsQueryKeys,
-  parseModelTags,
-  canEditModelPricing,
-  shouldLoadRootSystemOptions,
-} from '../../lib'
+  blank,
+  changes,
+  initialDraft,
+  priceAction,
+  priceWrite,
+  validName,
+  type Fields,
+  type Intent,
+  type Configuration,
+  type Draft,
+} from '../../lib/model-setup'
 import type { Model } from '../../types'
+import {
+  Availability,
+  ModelOptions,
+  PriceEditor,
+  PriceSummary,
+  SavedResult,
+  actionStyle,
+} from './model-setup-fields'
+import {
+  accountScope,
+  useDetails,
+  usePricing,
+  useSubmission,
+} from './use-model-setup'
 
-// Extended schema for ratio configuration (internal form state only)
-const extendedModelFormSchema = z.object({
-  id: z.number().optional(),
-  model_name: z.string().min(1, 'Model name is required'),
-  description: z.string(),
-  icon: z.string(),
-  tags: z.array(z.string()),
-  vendor_id: z.number().optional(),
-  endpoints: z.string(),
-  name_rule: z.number(),
-  status: z.boolean(),
-  sync_official: z.boolean(),
-  price: z.string().optional(),
-  ratio: z.string().optional(),
-  cacheRatio: z.string().optional(),
-  completionRatio: z.string().optional(),
-  imageRatio: z.string().optional(),
-  audioRatio: z.string().optional(),
-  audioCompletionRatio: z.string().optional(),
-})
-
-type ExtendedModelFormValues = z.infer<typeof extendedModelFormSchema>
-
-type PricingMode = 'per-token' | 'per-request'
-type PricingSubMode = 'ratio' | 'price'
-
-type ModelMutateDrawerProps = {
+type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
   currentRow?: Model | null
 }
+type SessionProps = { id?: number; name: string; close: () => void }
 
-export function ModelMutateDrawer({
-  open,
-  onOpenChange,
-  currentRow,
-}: ModelMutateDrawerProps) {
-  const { t } = useTranslation()
-  const queryClient = useQueryClient()
-  const currentModelId = currentRow?.id
-  const isEditing = Boolean(currentModelId)
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const [pricingMode, setPricingMode] = useState<PricingMode>('per-token')
-  const [pricingSubMode, setPricingSubMode] = useState<PricingSubMode>('ratio')
-  const [advancedOpen, setAdvancedOpen] = useState(false)
-  const [promptPrice, setPromptPrice] = useState('')
-  const [completionPrice, setCompletionPrice] = useState('')
-  const [oldModelName, setOldModelName] = useState<string>('')
-
-  // Fetch vendors for dropdown
-  const { data: vendorsData } = useQuery({
-    queryKey: vendorsQueryKeys.list(),
-    queryFn: () => getVendors({ page_size: 1000 }),
-    enabled: open,
-  })
-
-  const vendors = vendorsData?.data?.items || []
-
-  // Fetch model detail if editing
-  const { data: modelData } = useQuery({
-    queryKey: modelsQueryKeys.detail(currentModelId || 0),
-    queryFn: () => {
-      if (!currentModelId) {
-        throw new Error('Model ID is required')
-      }
-      return getModel(currentModelId)
-    },
-    enabled: open && isEditing,
-  })
-
-  // Root-only pricing options. Ordinary admins (role 10) must not request
-  // /api/option/ (it returns 403), but keep full metadata browsing/editing.
-  const role = useAuthStore((state) => state.auth.user?.role)
-  const canEditPricing = canEditModelPricing(role)
-  const { data: systemOptionsData } = useQuery({
-    queryKey: ['system-options'],
-    queryFn: getSystemOptions,
-    enabled: open && shouldLoadRootSystemOptions(role),
-    staleTime: 5 * 60 * 1000,
-  })
-
-  const updateOption = useUpdateOption()
-
-  // Get model settings from system options
-  const modelSettings = useMemo(() => {
-    if (!canEditPricing) return null
-    if (!systemOptionsData?.data) return null
-    const defaultModelSettings: ModelSettings = {
-      'global.pass_through_request_enabled': false,
-      'global.thinking_model_blacklist': '[]',
-      'global.chat_completions_to_responses_policy': '{}',
-      'general_setting.ping_interval_enabled': false,
-      'general_setting.ping_interval_seconds': 60,
-      'gemini.safety_settings': '',
-      'gemini.version_settings': '',
-      'gemini.supported_imagine_models': '',
-      'gemini.thinking_adapter_enabled': false,
-      'gemini.thinking_adapter_budget_tokens_percentage': 0.6,
-      'gemini.function_call_thought_signature_enabled': false,
-      'gemini.remove_function_response_id_enabled': true,
-      'claude.model_headers_settings': '',
-      'claude.default_max_tokens': '',
-      'claude.thinking_adapter_enabled': true,
-      'claude.thinking_adapter_budget_tokens_percentage': 0.8,
-      ModelPrice: '',
-      ModelRatio: '',
-      CacheRatio: '',
-      CompletionRatio: '',
-      ImageRatio: '',
-      AudioRatio: '',
-      AudioCompletionRatio: '',
-      ExposeRatioEnabled: false,
-      'billing_setting.billing_mode': '{}',
-      'billing_setting.billing_expr': '{}',
-      'tool_price_setting.prices': '{}',
-      TopupGroupRatio: '',
-      GroupRatio: '',
-      UserUsableGroups: '',
-      GroupGroupRatio: '',
-      AutoGroups: '',
-      DefaultUseAutoGroup: false,
-      CreateCacheRatio: '',
-      'group_ratio_setting.group_special_usable_group': '{}',
-      'grok.violation_deduction_enabled': false,
-      'grok.violation_deduction_amount': 0,
-      'channel_affinity_setting.enabled': false,
-      'channel_affinity_setting.switch_on_success': true,
-      'channel_affinity_setting.max_entries': 100000,
-      'channel_affinity_setting.default_ttl_seconds': 3600,
-      'channel_affinity_setting.rules': '[]',
-      'model_deployment.ionet.api_key': '',
-      'model_deployment.ionet.enabled': false,
-    }
-    return getOptionValue(systemOptionsData.data, defaultModelSettings)
-  }, [systemOptionsData, canEditPricing])
-
-  const form = useForm<ExtendedModelFormValues>({
-    resolver: zodResolver(extendedModelFormSchema),
-    defaultValues: {
-      model_name: '',
-      description: '',
-      icon: '',
-      tags: [],
-      vendor_id: undefined,
-      endpoints: '',
-      name_rule: 0,
-      status: true,
-      sync_official: true,
-      price: '',
-      ratio: '',
-      cacheRatio: '',
-      completionRatio: '',
-      imageRatio: '',
-      audioRatio: '',
-      audioCompletionRatio: '',
-    },
-  })
-
-  const validateNumber = (value: string) => {
-    if (value === '') return true
-    return !Number.isNaN(Number.parseFloat(value))
-  }
-
-  const handlePromptPriceChange = (value: string) => {
-    setPromptPrice(value)
-    if (value && !Number.isNaN(Number.parseFloat(value))) {
-      const ratio = Number.parseFloat(value) / 2
-      form.setValue('ratio', ratio.toString())
-    } else {
-      form.setValue('ratio', '')
-    }
-  }
-
-  const handleCompletionPriceChange = (value: string) => {
-    setCompletionPrice(value)
-    if (
-      value &&
-      !Number.isNaN(Number.parseFloat(value)) &&
-      promptPrice &&
-      !Number.isNaN(Number.parseFloat(promptPrice)) &&
-      Number.parseFloat(promptPrice) > 0
-    ) {
-      const completionRatio =
-        Number.parseFloat(value) / Number.parseFloat(promptPrice)
-      form.setValue('completionRatio', completionRatio.toString())
-    } else {
-      form.setValue('completionRatio', '')
-    }
-  }
-
-  // Load model data for editing and ratio configuration
-  useEffect(() => {
-    let cleanup: (() => void) | undefined
-    const timer = setTimeout(() => {
-      const result = (() => {
-        if (open && isEditing && modelData?.data) {
-          const model = modelData.data
-          setOldModelName(model.model_name)
-
-          // Base model data reset
-          const baseModelData = {
-            id: model.id,
-            model_name: model.model_name,
-            description: model.description || '',
-            icon: model.icon || '',
-            tags: parseModelTags(model.tags),
-            vendor_id: model.vendor_id,
-            endpoints: model.endpoints || '',
-            name_rule: model.name_rule || 0,
-            status: model.status === 1,
-            sync_official: model.sync_official === 1,
-            price: '',
-            ratio: '',
-            cacheRatio: '',
-            completionRatio: '',
-            imageRatio: '',
-            audioRatio: '',
-            audioCompletionRatio: '',
-          }
-
-          // Parse ratio configurations from system settings if available
-          if (modelSettings) {
-            const priceMap = safeJsonParse<Record<string, number>>(
-              modelSettings.ModelPrice,
-              { fallback: {}, silent: true }
-            )
-            const ratioMap = safeJsonParse<Record<string, number>>(
-              modelSettings.ModelRatio,
-              { fallback: {}, silent: true }
-            )
-            const cacheMap = safeJsonParse<Record<string, number>>(
-              modelSettings.CacheRatio,
-              { fallback: {}, silent: true }
-            )
-            const completionMap = safeJsonParse<Record<string, number>>(
-              modelSettings.CompletionRatio,
-              { fallback: {}, silent: true }
-            )
-            const imageMap = safeJsonParse<Record<string, number>>(
-              modelSettings.ImageRatio,
-              { fallback: {}, silent: true }
-            )
-            const audioMap = safeJsonParse<Record<string, number>>(
-              modelSettings.AudioRatio,
-              { fallback: {}, silent: true }
-            )
-            const audioCompletionMap = safeJsonParse<Record<string, number>>(
-              modelSettings.AudioCompletionRatio,
-              { fallback: {}, silent: true }
-            )
-
-            // Extract ratio config for this model
-            const modelName = model.model_name
-            const price = priceMap[modelName]
-            const ratio = ratioMap[modelName]
-            const cacheRatio = cacheMap[modelName]
-            const completionRatio = completionMap[modelName]
-            const imageRatio = imageMap[modelName]
-            const audioRatio = audioMap[modelName]
-            const audioCompletionRatio = audioCompletionMap[modelName]
-
-            // Determine pricing mode
-            if (price !== undefined && price !== null) {
-              setPricingMode('per-request')
-              form.reset({
-                ...baseModelData,
-                price: price.toString(),
-              })
-            } else {
-              setPricingMode('per-token')
-              if (ratio !== undefined && ratio !== null) {
-                const tokenPrice = ratio * 2
-                setPromptPrice(tokenPrice.toString())
-                if (completionRatio !== undefined && completionRatio !== null) {
-                  const compPrice = tokenPrice * completionRatio
-                  setCompletionPrice(compPrice.toString())
-                }
-              }
-              form.reset({
-                ...baseModelData,
-                ratio: ratio?.toString() || '',
-                cacheRatio: cacheRatio?.toString() || '',
-                completionRatio: completionRatio?.toString() || '',
-                imageRatio: imageRatio?.toString() || '',
-                audioRatio: audioRatio?.toString() || '',
-                audioCompletionRatio: audioCompletionRatio?.toString() || '',
-              })
-              setAdvancedOpen(
-                !!(
-                  cacheRatio ||
-                  imageRatio ||
-                  audioRatio ||
-                  audioCompletionRatio
-                )
-              )
-            }
-          } else {
-            // If system settings not loaded yet, just load base model data
-            setPricingMode('per-token')
-            form.reset(baseModelData)
-            setAdvancedOpen(false)
-          }
-        } else if (open && !isEditing) {
-          // Pre-fill model name if passed from missing models
-          setOldModelName('')
-          setPricingMode('per-token')
-          setPricingSubMode('ratio')
-          setPromptPrice('')
-          setCompletionPrice('')
-          setAdvancedOpen(false)
-          form.reset({
-            model_name: currentRow?.model_name || '',
-            description: '',
-            icon: '',
-            tags: [],
-            vendor_id: undefined,
-            endpoints: '',
-            name_rule: 0,
-            status: true,
-            sync_official: true,
-            price: '',
-            ratio: '',
-            cacheRatio: '',
-            completionRatio: '',
-            imageRatio: '',
-            audioRatio: '',
-            audioCompletionRatio: '',
-          })
-        }
-      })()
-      if (typeof result === 'function') cleanup = result
-    }, 0)
-    return () => {
-      clearTimeout(timer)
-      cleanup?.()
-    }
-  }, [open, isEditing, modelData, currentRow, form, modelSettings])
-
-  const onSubmit = useCallback(
-    async (values: ExtendedModelFormValues): Promise<void> => {
-      setIsSubmitting(true)
-      try {
-        const submitData = {
-          ...values,
-          id: isEditing ? currentModelId : undefined,
-          tags: Array.isArray(values.tags) ? values.tags.join(',') : '',
-          status: values.status ? 1 : 0,
-          sync_official: values.sync_official ? 1 : 0,
-        }
-
-        // Remove ratio fields from model data (they're stored in system settings)
-        const {
-          price,
-          ratio,
-          cacheRatio,
-          completionRatio,
-          imageRatio,
-          audioRatio,
-          audioCompletionRatio,
-          ...modelData
-        } = submitData
-
-        const response =
-          isEditing && currentModelId
-            ? await updateModel({ ...modelData, id: currentModelId })
-            : await createModel(modelData)
-
-        if (response.success) {
-          // Handle ratio configuration updates in system settings
-          const finalModelName = values.model_name
-          const hasRatioConfig =
-            (pricingMode === 'per-request' &&
-              values.price &&
-              values.price !== '') ||
-            (pricingMode === 'per-token' &&
-              (values.ratio ||
-                values.cacheRatio ||
-                values.completionRatio ||
-                values.imageRatio ||
-                values.audioRatio ||
-                values.audioCompletionRatio))
-
-          // Always process system settings updates if we have modelSettings
-          // This ensures we can remove stale entries even when clearing all pricing fields
-          if (modelSettings) {
-            // Read existing configurations
-            const priceMap = safeJsonParse<Record<string, number>>(
-              modelSettings.ModelPrice,
-              { fallback: {}, silent: true }
-            )
-            const ratioMap = safeJsonParse<Record<string, number>>(
-              modelSettings.ModelRatio,
-              { fallback: {}, silent: true }
-            )
-            const cacheMap = safeJsonParse<Record<string, number>>(
-              modelSettings.CacheRatio,
-              { fallback: {}, silent: true }
-            )
-            const completionMap = safeJsonParse<Record<string, number>>(
-              modelSettings.CompletionRatio,
-              { fallback: {}, silent: true }
-            )
-            const imageMap = safeJsonParse<Record<string, number>>(
-              modelSettings.ImageRatio,
-              { fallback: {}, silent: true }
-            )
-            const audioMap = safeJsonParse<Record<string, number>>(
-              modelSettings.AudioRatio,
-              { fallback: {}, silent: true }
-            )
-            const audioCompletionMap = safeJsonParse<Record<string, number>>(
-              modelSettings.AudioCompletionRatio,
-              { fallback: {}, silent: true }
-            )
-
-            // Remove old model name entries if model name changed (always, even if no new config)
-            if (isEditing && oldModelName && oldModelName !== finalModelName) {
-              delete priceMap[oldModelName]
-              delete ratioMap[oldModelName]
-              delete cacheMap[oldModelName]
-              delete completionMap[oldModelName]
-              delete imageMap[oldModelName]
-              delete audioMap[oldModelName]
-              delete audioCompletionMap[oldModelName]
-            }
-
-            // Remove current model name from all maps first (always, to handle mode switches or clearing)
-            // This ensures stale entries are removed even when user clears all fields
-            delete priceMap[finalModelName]
-            delete ratioMap[finalModelName]
-            delete cacheMap[finalModelName]
-            delete completionMap[finalModelName]
-            delete imageMap[finalModelName]
-            delete audioMap[finalModelName]
-            delete audioCompletionMap[finalModelName]
-
-            // Only add new entries if user provided new configuration
-            if (hasRatioConfig) {
-              if (
-                pricingMode === 'per-request' &&
-                values.price &&
-                values.price !== ''
-              ) {
-                priceMap[finalModelName] = Number.parseFloat(values.price)
-              } else if (pricingMode === 'per-token') {
-                if (values.ratio && values.ratio !== '') {
-                  ratioMap[finalModelName] = Number.parseFloat(values.ratio)
-                }
-                if (values.cacheRatio && values.cacheRatio !== '') {
-                  cacheMap[finalModelName] = Number.parseFloat(
-                    values.cacheRatio
-                  )
-                }
-                if (values.completionRatio && values.completionRatio !== '') {
-                  completionMap[finalModelName] = Number.parseFloat(
-                    values.completionRatio
-                  )
-                }
-                if (values.imageRatio && values.imageRatio !== '') {
-                  imageMap[finalModelName] = Number.parseFloat(
-                    values.imageRatio
-                  )
-                }
-                if (values.audioRatio && values.audioRatio !== '') {
-                  audioMap[finalModelName] = Number.parseFloat(
-                    values.audioRatio
-                  )
-                }
-                if (
-                  values.audioCompletionRatio &&
-                  values.audioCompletionRatio !== ''
-                ) {
-                  audioCompletionMap[finalModelName] = Number.parseFloat(
-                    values.audioCompletionRatio
-                  )
-                }
-              }
-            }
-
-            // Update system options if there are changes
-            const updates: Array<{ key: string; value: string }> = []
-
-            const newModelPrice = normalizeJsonString(JSON.stringify(priceMap))
-            if (
-              newModelPrice !== normalizeJsonString(modelSettings.ModelPrice)
-            ) {
-              updates.push({ key: 'ModelPrice', value: newModelPrice })
-            }
-
-            const newModelRatio = normalizeJsonString(JSON.stringify(ratioMap))
-            if (
-              newModelRatio !== normalizeJsonString(modelSettings.ModelRatio)
-            ) {
-              updates.push({ key: 'ModelRatio', value: newModelRatio })
-            }
-
-            const newCacheRatio = normalizeJsonString(JSON.stringify(cacheMap))
-            if (
-              newCacheRatio !== normalizeJsonString(modelSettings.CacheRatio)
-            ) {
-              updates.push({ key: 'CacheRatio', value: newCacheRatio })
-            }
-
-            const newCompletionRatio = normalizeJsonString(
-              JSON.stringify(completionMap)
-            )
-            if (
-              newCompletionRatio !==
-              normalizeJsonString(modelSettings.CompletionRatio)
-            ) {
-              updates.push({
-                key: 'CompletionRatio',
-                value: newCompletionRatio,
-              })
-            }
-
-            const newImageRatio = normalizeJsonString(JSON.stringify(imageMap))
-            if (
-              newImageRatio !== normalizeJsonString(modelSettings.ImageRatio)
-            ) {
-              updates.push({ key: 'ImageRatio', value: newImageRatio })
-            }
-
-            const newAudioRatio = normalizeJsonString(JSON.stringify(audioMap))
-            if (
-              newAudioRatio !== normalizeJsonString(modelSettings.AudioRatio)
-            ) {
-              updates.push({ key: 'AudioRatio', value: newAudioRatio })
-            }
-
-            const newAudioCompletionRatio = normalizeJsonString(
-              JSON.stringify(audioCompletionMap)
-            )
-            if (
-              newAudioCompletionRatio !==
-              normalizeJsonString(modelSettings.AudioCompletionRatio)
-            ) {
-              updates.push({
-                key: 'AudioCompletionRatio',
-                value: newAudioCompletionRatio,
-              })
-            }
-
-            // Apply all updates (including deletions when clearing fields)
-            for (const update of updates) {
-              await updateOption.mutateAsync(update)
-            }
-          }
-
-          toast.success(
-            isEditing
-              ? 'Model updated successfully'
-              : 'Model created successfully'
-          )
-          queryClient.invalidateQueries({ queryKey: modelsQueryKeys.lists() })
-          queryClient.invalidateQueries({ queryKey: ['system-options'] })
-          onOpenChange(false)
-        } else {
-          toast.error(response.message || 'Operation failed')
-        }
-      } catch (error: unknown) {
-        toast.error((error as Error)?.message || 'Operation failed')
-      } finally {
-        setIsSubmitting(false)
-      }
-    },
-    [
-      isEditing,
-      currentModelId,
-      queryClient,
-      onOpenChange,
-      pricingMode,
-      oldModelName,
-      modelSettings,
-      updateOption,
-    ]
-  )
-
-  const handleFillEndpointTemplate = (templateKey: string) => {
-    const template = ENDPOINT_TEMPLATES[templateKey]
-    if (template) {
-      const templateJson = JSON.stringify({ [templateKey]: template }, null, 2)
-      form.setValue('endpoints', templateJson)
-    }
-  }
-
+export function ModelMutateDrawer({ open, onOpenChange, currentRow }: Props) {
+  if (!open) return null
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className={sideDrawerContentClassName('sm:max-w-2xl')}>
-        <SheetHeader className={sideDrawerHeaderClassName()}>
-          <SheetTitle>
-            {isEditing ? t('Edit Model') : t('Create Model')}
+    <DrawerSession
+      key={JSON.stringify([currentRow?.id, currentRow?.model_name])}
+      id={currentRow?.id}
+      name={currentRow?.model_name ?? ''}
+      close={() => onOpenChange(false)}
+    />
+  )
+}
+
+function DrawerSession({ id, name, close }: SessionProps) {
+  const { t } = useTranslation()
+  const [start] = useState(accountScope)
+  const current = useAuthStore(accountScope)
+  const role = useAuthStore((s) => s.auth.user?.role)
+  const [attempt, retry] = useState(0)
+  const [opener] = useState(() => document.activeElement)
+  const noAccess = start !== current || !role || role < 10
+  const invalidId = id !== undefined && (!Number.isSafeInteger(id) || id <= 0)
+  const detail = useDetails(
+    noAccess || invalidId ? undefined : id,
+    name,
+    attempt
+  )
+  const loading = id !== undefined && !detail?.data
+  const [mustConfirm, setMustConfirm] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  const askClose = () => {
+    if (pending) return
+    if (!noAccess && mustConfirm) setConfirm(true)
+    else close()
+  }
+  const heading = useRef<HTMLHeadingElement>(null)
+  const focusTitle = useCallback(() => heading.current?.focus(), [])
+  const blocker = useBlocker({
+    shouldBlockFn: () => !noAccess && (mustConfirm || pending),
+    withResolver: true,
+    enableBeforeUnload: !noAccess && (mustConfirm || pending),
+  })
+  const blocked = blocker.status === 'blocked'
+  useEffect(() => {
+    if (pending && blocked) blocker.reset()
+  }, [blocked, blocker, pending])
+  const restore = () => {
+    if (id) {
+      const trigger = document.querySelector<HTMLElement>(
+        `[data-model-edit="${id}"]`
+      )
+      if (trigger) return trigger
+    }
+    if (
+      opener instanceof HTMLElement &&
+      opener.isConnected &&
+      opener !== document.body &&
+      (!id || opener.dataset.modelEdit === String(id))
+    )
+      return opener
+    return Array.from(document.querySelectorAll('main button')).find(
+      (x) => x.textContent?.trim() === t('Add Model')
+    ) as HTMLElement | undefined
+  }
+  const back = () => {
+    setConfirm(false)
+    blocker.reset?.()
+  }
+  return (
+    <Sheet
+      open
+      onOpenChange={(v) => {
+        if (!v) askClose()
+      }}
+    >
+      <SheetContent
+        finalFocus={restore}
+        className='h-dvh w-full min-w-0 gap-0 overflow-hidden break-words sm:max-w-[536px] [@media(max-height:340px)]:overflow-y-auto'
+      >
+        <SheetHeader className='shrink-0 border-b px-5 py-4 pe-12'>
+          <SheetTitle className='text-xl leading-7 font-semibold'>
+            <span tabIndex={-1} ref={heading}>
+              {t(id ? 'Edit Model' : 'Add Model')}
+            </span>
           </SheetTitle>
-          <SheetDescription>
-            {isEditing
-              ? t("Update model configuration and click save when you're done.")
-              : t(
-                  'Add a new model to the system by providing the necessary information.'
-                )}
+          <SheetDescription className='sr-only'>
+            {t('Model information')}
           </SheetDescription>
         </SheetHeader>
-
-        <Form {...form}>
-          <form
-            id='model-form'
-            onSubmit={form.handleSubmit(
-              onSubmit as Parameters<typeof form.handleSubmit>[0]
+        {noAccess || invalidId || loading ? (
+          <div className='grid min-h-0 gap-3 overflow-auto p-5' role='status'>
+            {t(
+              noAccess
+                ? 'Access changed. Reopen the model to continue.'
+                : invalidId
+                  ? 'The original record was not found. Refresh the model list.'
+                  : (detail?.error?.label ?? 'Checking this model…')
             )}
-            className={sideDrawerFormClassName()}
-          >
-            {/* Basic Information */}
-            <SideDrawerSection>
-              <h3 className='text-sm font-semibold'>
-                {t('Basic Information')}
-              </h3>
-
-              <FormField
-                control={form.control}
-                name='model_name'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Model Name *')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t('gpt-4, claude-3-opus, etc.')}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('The unique identifier for this model')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='description'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Description')}</FormLabel>
-                    <FormControl>
-                      <Textarea
-                        placeholder={t('Describe this model...')}
-                        rows={3}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='icon'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Icon')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t('OpenAI, Anthropic, etc.')}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription className='text-xs'>
-                      {t('@lobehub/icons key')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='vendor_id'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Vendor')}</FormLabel>
-                    <Select
-                      items={vendors.map((vendor) => ({
-                        value: String(vendor.id),
-                        label: vendor.name,
-                      }))}
-                      onValueChange={(value) =>
-                        field.onChange(
-                          value ? Number.parseInt(value) : undefined
-                        )
-                      }
-                      value={field.value ? String(field.value) : undefined}
-                    >
-                      <FormControl>
-                        <SelectTrigger>
-                          <SelectValue placeholder={t('Select vendor')} />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent alignItemWithTrigger={false}>
-                        <SelectGroup>
-                          {vendors.map((vendor) => (
-                            <SelectItem
-                              key={vendor.id}
-                              value={String(vendor.id)}
-                            >
-                              {vendor.name}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='tags'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Tags')}</FormLabel>
-                    <FormControl>
-                      <TagInput
-                        value={field.value || []}
-                        onChange={field.onChange}
-                        placeholder={t('Add tags...')}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Press Enter or comma to add tags')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </SideDrawerSection>
-
-            {/* Matching Configuration */}
-            <SideDrawerSection>
-              <h3 className='text-sm font-semibold'>{t('Matching Rules')}</h3>
-
-              <FormField
-                control={form.control}
-                name='name_rule'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Name Rule')}</FormLabel>
-                    <FormControl>
-                      <RadioGroup
-                        onValueChange={(value) =>
-                          field.onChange(Number.parseInt(value))
-                        }
-                        value={String(field.value)}
-                        className='grid grid-cols-2 gap-4'
-                      >
-                        {getNameRuleOptions(t).map((option) => (
-                          <div
-                            key={option.value}
-                            className='flex items-center space-x-2'
-                          >
-                            <RadioGroupItem
-                              value={String(option.value)}
-                              id={`rule-${option.value}`}
-                            />
-                            <Label
-                              htmlFor={`rule-${option.value}`}
-                              className='cursor-pointer font-normal'
-                            >
-                              {option.label}
-                            </Label>
-                          </div>
-                        ))}
-                      </RadioGroup>
-                    </FormControl>
-                    <FormDescription>
-                      {t('How this model name should match requests')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </SideDrawerSection>
-
-            {/* Endpoints Configuration */}
-            <SideDrawerSection>
-              <div className='flex items-center justify-between'>
-                <h3 className='text-sm font-semibold'>{t('Endpoints')}</h3>
-                <Select<string>
-                  items={Object.keys(ENDPOINT_TEMPLATES).map((key) => ({
-                    value: key,
-                    label: key,
-                  }))}
-                  onValueChange={(v) =>
-                    v !== null && handleFillEndpointTemplate(v)
-                  }
-                >
-                  <SelectTrigger size='sm' className='w-[200px]'>
-                    <SelectValue placeholder={t('Load template...')} />
-                  </SelectTrigger>
-                  <SelectContent alignItemWithTrigger={false}>
-                    <SelectGroup>
-                      {Object.keys(ENDPOINT_TEMPLATES).map((key) => (
-                        <SelectItem key={key} value={key}>
-                          {key}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <FormField
-                control={form.control}
-                name='endpoints'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Endpoint Configuration')}</FormLabel>
-                    <FormControl>
-                      <JsonEditor
-                        value={field.value || ''}
-                        onChange={field.onChange}
-                        keyPlaceholder='endpoint_type'
-                        valuePlaceholder='{"path": "/v1/...", "method": "POST"}'
-                        keyLabel='Endpoint Type'
-                        valueLabel='Configuration'
-                        valueType='any'
-                        emptyMessage={t(
-                          'No endpoints configured. Switch to JSON mode or add rows to define endpoints.'
-                        )}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t('Define API endpoints for this model (JSON format)')}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </SideDrawerSection>
-
-            {/* Pricing Configuration (root-only: stored in /api/option/) */}
-            {canEditPricing ? (
-              <SideDrawerSection>
-                <h3 className='text-sm font-semibold'>
-                  {t('Pricing Configuration')}
-                </h3>
-
-                <div className='space-y-4'>
-                  <Label>{t('Pricing mode')}</Label>
-                  <RadioGroup
-                    value={pricingMode}
-                    onValueChange={(value) =>
-                      setPricingMode(value as PricingMode)
-                    }
-                  >
-                    <div className='flex items-center space-x-2'>
-                      <RadioGroupItem value='per-token' id='per-token' />
-                      <Label htmlFor='per-token' className='font-normal'>
-                        {t('Per-token (ratio based)')}
-                      </Label>
-                    </div>
-                    <div className='flex items-center space-x-2'>
-                      <RadioGroupItem value='per-request' id='per-request' />
-                      <Label htmlFor='per-request' className='font-normal'>
-                        {t('Per-request (fixed price)')}
-                      </Label>
-                    </div>
-                  </RadioGroup>
-                </div>
-
-                {pricingMode === 'per-request' ? (
-                  <FormField
-                    control={form.control}
-                    name='price'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Fixed price (USD)')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            type='text'
-                            placeholder='0.01'
-                            {...field}
-                            onChange={(e) => {
-                              const value = e.target.value
-                              if (validateNumber(value)) {
-                                field.onChange(value)
-                              }
-                            }}
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'Cost in USD per request, regardless of tokens used.'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                ) : (
-                  <>
-                    <div className='space-y-4'>
-                      <Label>{t('Input mode')}</Label>
-                      <RadioGroup
-                        value={pricingSubMode}
-                        onValueChange={(value) =>
-                          setPricingSubMode(value as PricingSubMode)
-                        }
-                      >
-                        <div className='flex items-center space-x-2'>
-                          <RadioGroupItem value='ratio' id='ratio' />
-                          <Label htmlFor='ratio' className='font-normal'>
-                            {t('Ratio mode')}
-                          </Label>
-                        </div>
-                        <div className='flex items-center space-x-2'>
-                          <RadioGroupItem value='price' id='price' />
-                          <Label htmlFor='price' className='font-normal'>
-                            {t('Price mode (USD per 1M tokens)')}
-                          </Label>
-                        </div>
-                      </RadioGroup>
-                    </div>
-
-                    {pricingSubMode === 'ratio' ? (
-                      <>
-                        <FormField
-                          control={form.control}
-                          name='ratio'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Model ratio')}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  type='text'
-                                  placeholder='1.0'
-                                  {...field}
-                                  onChange={(e) => {
-                                    const value = e.target.value
-                                    if (validateNumber(value)) {
-                                      field.onChange(value)
-                                      if (value) {
-                                        setPromptPrice(
-                                          (
-                                            Number.parseFloat(value) * 2
-                                          ).toString()
-                                        )
-                                      } else {
-                                        setPromptPrice('')
-                                      }
-                                    }
-                                  }}
-                                />
-                              </FormControl>
-                              <FormDescription>
-                                {field.value &&
-                                !Number.isNaN(Number.parseFloat(field.value))
-                                  ? `Calculated price: $${(Number.parseFloat(field.value) * 2).toFixed(4)} per 1M tokens`
-                                  : t('Multiplier for prompt tokens.')}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-
-                        <FormField
-                          control={form.control}
-                          name='completionRatio'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Completion ratio')}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  type='text'
-                                  placeholder='1.0'
-                                  {...field}
-                                  onChange={(e) => {
-                                    const value = e.target.value
-                                    if (validateNumber(value)) {
-                                      field.onChange(value)
-                                      const ratio = form.getValues('ratio')
-                                      if (value && ratio) {
-                                        const compPrice =
-                                          Number.parseFloat(ratio) *
-                                          2 *
-                                          Number.parseFloat(value)
-                                        setCompletionPrice(compPrice.toString())
-                                      } else {
-                                        setCompletionPrice('')
-                                      }
-                                    }
-                                  }}
-                                />
-                              </FormControl>
-                              <FormDescription>
-                                {field.value &&
-                                !Number.isNaN(Number.parseFloat(field.value)) &&
-                                promptPrice &&
-                                !Number.isNaN(Number.parseFloat(promptPrice))
-                                  ? `Calculated price: $${(Number.parseFloat(promptPrice) * Number.parseFloat(field.value)).toFixed(4)} per 1M tokens`
-                                  : t('Multiplier for completion tokens.')}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </>
-                    ) : (
-                      <div className='space-y-4'>
-                        <div className='space-y-2'>
-                          <Label>{t('Prompt price ($/1M tokens)')}</Label>
-                          <Input
-                            type='text'
-                            placeholder='2.0'
-                            value={promptPrice}
-                            onChange={(e) =>
-                              handlePromptPriceChange(e.target.value)
-                            }
-                          />
-                          <p className='text-muted-foreground text-sm'>
-                            {promptPrice &&
-                            !Number.isNaN(Number.parseFloat(promptPrice))
-                              ? `Calculated ratio: ${(Number.parseFloat(promptPrice) / 2).toFixed(4)}`
-                              : t('Enter Input price to calculate ratio')}
-                          </p>
-                        </div>
-
-                        <div className='space-y-2'>
-                          <Label>{t('Completion price ($/1M tokens)')}</Label>
-                          <Input
-                            type='text'
-                            placeholder='4.0'
-                            value={completionPrice}
-                            onChange={(e) =>
-                              handleCompletionPriceChange(e.target.value)
-                            }
-                          />
-                          <p className='text-muted-foreground text-sm'>
-                            {completionPrice &&
-                            !Number.isNaN(Number.parseFloat(completionPrice)) &&
-                            promptPrice &&
-                            !Number.isNaN(Number.parseFloat(promptPrice)) &&
-                            Number.parseFloat(promptPrice) > 0
-                              ? `Calculated ratio: ${(Number.parseFloat(completionPrice) / Number.parseFloat(promptPrice)).toFixed(4)}`
-                              : t('Enter Completion price to calculate ratio')}
-                          </p>
-                        </div>
-                      </div>
-                    )}
-
-                    <Collapsible
-                      open={advancedOpen}
-                      onOpenChange={setAdvancedOpen}
-                    >
-                      <CollapsibleTrigger
-                        render={
-                          <Button
-                            type='button'
-                            variant='outline'
-                            className='flex w-full items-center justify-between'
-                          />
-                        }
-                      >
-                        {t('Advanced options')}
-                        <ChevronDown
-                          className={`h-4 w-4 transition-transform duration-200 ${
-                            advancedOpen ? 'rotate-180' : ''
-                          }`}
-                        />
-                      </CollapsibleTrigger>
-                      <CollapsibleContent className='flex flex-col gap-4 pt-4'>
-                        <FormField
-                          control={form.control}
-                          name='cacheRatio'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Cache ratio')}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  type='text'
-                                  placeholder='0.1'
-                                  {...field}
-                                  onChange={(e) => {
-                                    const value = e.target.value
-                                    if (validateNumber(value)) {
-                                      field.onChange(value)
-                                    }
-                                  }}
-                                />
-                              </FormControl>
-                              <FormDescription>
-                                {t('Discount ratio for cache hits.')}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-
-                        <FormField
-                          control={form.control}
-                          name='imageRatio'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Image ratio')}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  type='text'
-                                  placeholder='1.0'
-                                  {...field}
-                                  onChange={(e) => {
-                                    const value = e.target.value
-                                    if (validateNumber(value)) {
-                                      field.onChange(value)
-                                    }
-                                  }}
-                                />
-                              </FormControl>
-                              <FormDescription>
-                                {t('Multiplier for image processing.')}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-
-                        <FormField
-                          control={form.control}
-                          name='audioRatio'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Audio ratio')}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  type='text'
-                                  placeholder='1.0'
-                                  {...field}
-                                  onChange={(e) => {
-                                    const value = e.target.value
-                                    if (validateNumber(value)) {
-                                      field.onChange(value)
-                                    }
-                                  }}
-                                />
-                              </FormControl>
-                              <FormDescription>
-                                {t('Multiplier for audio inputs.')}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-
-                        <FormField
-                          control={form.control}
-                          name='audioCompletionRatio'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>
-                                {t('Audio completion ratio')}
-                              </FormLabel>
-                              <FormControl>
-                                <Input
-                                  type='text'
-                                  placeholder='1.0'
-                                  {...field}
-                                  onChange={(e) => {
-                                    const value = e.target.value
-                                    if (validateNumber(value)) {
-                                      field.onChange(value)
-                                    }
-                                  }}
-                                />
-                              </FormControl>
-                              <FormDescription>
-                                {t('Multiplier for audio outputs.')}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </CollapsibleContent>
-                    </Collapsible>
-                  </>
-                )}
-              </SideDrawerSection>
-            ) : (
-              <SideDrawerSection>
-                <h3 className='text-sm font-semibold'>
-                  {t('Pricing Configuration')}
-                </h3>
-                <Alert>
-                  <AlertDescription>
-                    {t(
-                      'Model pricing is managed by the super administrator and is not editable from this account.'
-                    )}
-                  </AlertDescription>
-                </Alert>
-              </SideDrawerSection>
+            {detail?.error && !noAccess && !invalidId && (
+              <Button
+                className={actionStyle}
+                variant='outline'
+                onClick={() => retry((x) => x + 1)}
+              >
+                {t('Retry')}
+              </Button>
             )}
-
-            {/* Status & Sync */}
-            <SideDrawerSection>
-              <h3 className='text-sm font-semibold'>{t('Status & Sync')}</h3>
-
-              <FormField
-                control={form.control}
-                name='status'
-                render={({ field }) => (
-                  <FormItem className={sideDrawerSwitchItemClassName()}>
-                    <div className='flex flex-col gap-0.5'>
-                      <FormLabel className='text-base'>
-                        {t('Enabled')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t('Enable or disable this model')}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='sync_official'
-                render={({ field }) => (
-                  <FormItem className={sideDrawerSwitchItemClassName()}>
-                    <div className='flex flex-col gap-0.5'>
-                      <FormLabel className='text-base'>
-                        {t('Official Sync')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t('Sync this model with official upstream')}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-            </SideDrawerSection>
-          </form>
-        </Form>
-
-        <SheetFooter className={sideDrawerFooterClassName()}>
-          <SheetClose
-            render={<Button variant='outline' disabled={isSubmitting} />}
-          >
-            {t('Cancel')}
-          </SheetClose>
-          <Button form='model-form' type='submit' disabled={isSubmitting}>
-            {isSubmitting && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
-            {isEditing ? t('Update Model') : t('Save changes')}
-          </Button>
-        </SheetFooter>
+            <Button className={actionStyle} variant='outline' onClick={close}>
+              {t('Back to model list')}
+            </Button>
+          </div>
+        ) : (
+          <Workspace
+            name={name}
+            id={id}
+            root={canEditModelPricing(role)}
+            configuration={detail?.data}
+            close={askClose}
+            guard={setMustConfirm}
+            wait={setPending}
+            initialFocus={focusTitle}
+          />
+        )}
+        <ConfirmDialog
+          open={!pending && !noAccess && (confirm || blocked)}
+          onOpenChange={(v) => {
+            if (!v) back()
+          }}
+          title={t('Leave without saving?')}
+          desc={t('Your unsaved edits will be lost.')}
+          cancelBtnText={t('Continue editing')}
+          confirmText={t('Discard changes')}
+          destructive
+          handleConfirm={() => {
+            if (blocked) blocker.proceed()
+            else close()
+          }}
+        />
       </SheetContent>
     </Sheet>
+  )
+}
+
+type WorkspaceProps = SessionProps & {
+  root: boolean
+  configuration?: Configuration
+  guard: (v: boolean) => void
+  wait: (v: boolean) => void
+  initialFocus: () => void
+}
+
+function Workspace({
+  id,
+  name,
+  configuration,
+  root,
+  close,
+  guard,
+  wait,
+  initialFocus,
+}: WorkspaceProps) {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const [base] = useState<Fields>(() =>
+    configuration ? { ...blank(), ...configuration.model } : blank(name)
+  )
+  const [fields, update] = useState(base)
+  const [draft, setDraft] = useState<Draft>(() => initialDraft())
+  const [editingPrice, editPrice] = useState(false)
+  const [attempt, retry] = useState(0)
+  const [reconnected, online] = useState(false)
+  const [notice, showNotice] = useState('')
+  const [reviewing, review] = useState(false)
+  useEffect(() => {
+    const restored = () => online(true)
+    const disconnected = () => online(false)
+    window.addEventListener('online', restored)
+    window.addEventListener('offline', disconnected)
+    return () => {
+      window.removeEventListener('online', restored)
+      window.removeEventListener('offline', disconnected)
+    }
+  }, [])
+  const statusRef = useRef<HTMLDivElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+  const saving = useSubmission(root, name, configuration)
+  const { receipt, busy, failure } = saving
+  const key = fields.model_name
+  const valid = validName(key)
+  const rename = !!id && key !== name
+  const delta = changes(base, fields)
+  const infoDirty = Object.keys(delta).length > 0
+  const denied = failure?.kind === 'denied'
+  const preview = usePricing(
+    root && valid && !denied && !receipt,
+    key,
+    rename ? undefined : id,
+    attempt
+  )
+  const snapshot = preview?.data
+  const price = snapshot?.pricing
+  const action = snapshot ? priceAction(snapshot, fields.name_rule) : null
+  const hasAmounts = !!(draft.input || draft.output || draft.price)
+  const newPrice = !!(!id && root && action)
+  const pickPrice = newPrice || editingPrice
+  const submittedElsewhere = failure?.kind === 'unknown'
+  const conflicts = failure?.kind === 'conflict'
+  const dirty =
+    !receipt &&
+    !denied &&
+    (infoDirty || editingPrice || hasAmounts || submittedElsewhere)
+  const locked = busy || denied || submittedElsewhere || reviewing
+  const canKeep = !!(
+    snapshot?.metadata_state === 'absent' &&
+    price?.allowed_actions.includes('keep')
+  )
+  const pricePayload =
+    snapshot && pickPrice
+      ? priceWrite(snapshot, fields.name_rule, draft)
+      : undefined
+  const newDuplicate = !id && snapshot?.metadata_state === 'present'
+  const fault = preview?.error
+  const unavailable = denied || fault?.kind === 'denied'
+  const detailsBlocked = infoDirty || editingPrice || !!locked
+  const extras =
+    id && infoDirty && !rename
+      ? root
+        ? 'Save or discard your changes before opening bulk pricing.'
+        : 'Save or discard your changes before viewing channels.'
+      : ''
+  const amountLocked = !id && hasAmounts
+  const openBulk = () => {
+    if (!detailsBlocked && root)
+      void navigate({
+        to: '/system-settings/billing/$section',
+        params: { section: 'model-pricing' },
+      })
+  }
+  const openChannels = () => {
+    if (receipt || !detailsBlocked)
+      void navigate({
+        to: '/channels',
+        search: { model: receipt?.model.model_name ?? key, status: ['all'] },
+      })
+  }
+
+  useLayoutEffect(() => {
+    guard(!!dirty)
+    wait(busy)
+  }, [guard, dirty, busy, wait])
+  useEffect(() => {
+    if (receipt) {
+      panel.current?.scrollTo({ top: 0 })
+      initialFocus()
+    } else if (failure || notice) {
+      statusRef.current?.focus()
+    }
+  }, [initialFocus, receipt, failure, notice])
+
+  function changed(f: Partial<Fields>) {
+    if (locked) return
+    showNotice('')
+    if (f.model_name !== undefined || f.name_rule !== undefined) {
+      if (amountLocked) return
+      setDraft(initialDraft())
+      retry((n) => n + 1)
+    } else if (draft.zero) setDraft((d) => ({ ...d, zero: false }))
+    update((old) => ({ ...old, ...f }))
+    if (failure && !conflicts) saving.clearFailure()
+  }
+  function writeIntent(): Intent | null {
+    if (
+      (!valid && !id) ||
+      (rename && !valid) ||
+      busy ||
+      receipt ||
+      unavailable ||
+      submittedElsewhere ||
+      conflicts ||
+      reviewing
+    )
+      return null
+    if (!id) {
+      if (!root) return { name: key, fields, action: 'metadata' }
+      const pricing = newPrice
+        ? pricePayload
+        : canKeep && !hasAmounts
+          ? { action: 'keep' as const }
+          : null
+      return pricing
+        ? { name: key, fields, pricing, action: pricing.action }
+        : null
+    }
+    if (rename && root && (!snapshot || snapshot.metadata_state !== 'absent'))
+      return null
+    if (editingPrice) {
+      if (!pricePayload || pricePayload.action === 'keep' || infoDirty)
+        return null
+      return {
+        id,
+        name: key,
+        fields: {},
+        pricing: pricePayload,
+        action: pricePayload.action,
+      }
+    }
+    if (!infoDirty || (rename && Object.keys(delta).length !== 1)) return null
+    return {
+      id,
+      name: key,
+      fields: delta,
+      action: rename ? 'rename' : 'metadata',
+    }
+  }
+  const intent = writeIntent()
+  const submit = async () => {
+    if (!intent) return
+    if (
+      (!id || delta.endpoints !== undefined) &&
+      !validateEndpoints(fields.endpoints)
+    ) {
+      showNotice('Invalid JSON')
+      return
+    }
+    showNotice('')
+    wait(true)
+    setDraft((d) => ({ ...d, zero: false }))
+    await saving.submit(intent)
+    wait(false)
+  }
+  const editPricing = (enable: boolean) => {
+    if (busy || submittedElsewhere || infoDirty) return
+    editPrice(enable)
+    setDraft(initialDraft(enable ? price : undefined))
+    showNotice('')
+    saving.clearFailure()
+    review(false)
+  }
+  const retryPreview = () => {
+    setDraft((d) => ({ ...d, zero: false }))
+    retry((n) => n + 1)
+  }
+  const conflictAction = async () => {
+    if (submittedElsewhere || !root || (id && !editingPrice) || newDuplicate) {
+      await saving.verify()
+      return
+    }
+    review(true)
+    retryPreview()
+  }
+  const saveLabel = editingPrice
+    ? 'Save base price'
+    : rename
+      ? 'Rename only'
+      : id
+        ? 'Save changes'
+        : root && newPrice && draft.mode !== 'keep'
+          ? 'Save model and pricing'
+          : 'Save details only'
+  const canResume =
+    reviewing &&
+    snapshot &&
+    action &&
+    (action !== 'replace_existing' || draft.mode === price?.kind)
+  const canUseLatest = reviewing && snapshot && !action && canKeep
+  const finishReview = () => {
+    if (canUseLatest) setDraft({ ...initialDraft(), mode: 'keep' })
+    review(false)
+    saving.clearFailure()
+  }
+  const simpleStatus =
+    notice ||
+    saving.check ||
+    (failure?.kind === 'offline' && reconnected
+      ? 'Back online. Save when you are ready.'
+      : failure?.label) ||
+    ''
+  return (
+    <>
+      <div
+        ref={panel}
+        className='min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-5 py-5 [overflow-wrap:anywhere] [@media(max-height:340px)]:flex-none [@media(max-height:340px)]:overflow-visible'
+      >
+        {receipt ? (
+          <div className='grid gap-5'>
+            <SavedResult result={receipt} />
+            {saving.refreshFailed && (
+              <div role='alert' className='grid gap-2'>
+                {t('Saved, but the list could not be refreshed.')}
+                <Button
+                  type='button'
+                  variant='outline'
+                  onClick={() => void saving.refresh()}
+                >
+                  {t('Refresh list')}
+                </Button>
+              </div>
+            )}
+            <Availability
+              association={receipt.association}
+              disabled={false}
+              openChannels={openChannels}
+            />
+          </div>
+        ) : unavailable ? (
+          <p role='alert'>
+            {t('You no longer have permission for this action.')}
+          </p>
+        ) : (
+          <fieldset disabled={!!locked} className='grid min-w-0 gap-5'>
+            <div className='grid gap-1.5'>
+              <div className='flex min-h-8 items-center justify-between gap-1 font-medium'>
+                <label htmlFor='model-name'>{t('Model Name')}</label>
+                {amountLocked && (
+                  <button
+                    type='button'
+                    className='text-muted-foreground hover:text-foreground -my-2.5 min-h-11 text-xs underline underline-offset-4'
+                    onClick={() => {
+                      setDraft(initialDraft())
+                      showNotice('')
+                    }}
+                  >
+                    {t('Reset price inputs')}
+                  </button>
+                )}
+              </div>
+              <Input
+                id='model-name'
+                name='model_name'
+                value={key}
+                autoComplete='off'
+                className='h-11 font-mono'
+                readOnly={
+                  editingPrice || amountLocked || !!(id && !rename && infoDirty)
+                }
+                onChange={(e) => changed({ model_name: e.target.value })}
+              />
+              {key && !valid && (
+                <span className='text-destructive-text text-sm font-normal'>
+                  {t(
+                    'Use 1–128 characters with no control characters or surrounding spaces.'
+                  )}
+                </span>
+              )}
+            </div>
+            {rename && (
+              <p role='status'>
+                {t(
+                  'Pricing and channels will not move. Matching uses the new name and charges may change.'
+                )}
+              </p>
+            )}
+            <section className='grid min-w-0 gap-3 border-t pt-4'>
+              {reviewing && snapshot && (
+                <div role='status' className='bg-muted rounded-lg p-3'>
+                  <p>
+                    {t(
+                      'Current prices were read again. Check your draft before saving.'
+                    )}
+                  </p>
+                  {action && <PriceSummary price={snapshot.pricing} />}
+                </div>
+              )}
+              {!root ? (
+                <p className='text-muted-foreground'>
+                  {t('Pricing is managed by a super administrator.')}
+                </p>
+              ) : (
+                <>
+                  {!valid ? (
+                    <div className='grid gap-1.5'>
+                      <h3 className='text-base font-semibold'>
+                        {t('Base price')}
+                      </h3>
+                      <p className='text-muted-foreground'>
+                        {t('Enter the model name to check its pricing.')}
+                      </p>
+                    </div>
+                  ) : fault ? (
+                    <div role='alert' className='grid gap-2'>
+                      {t(fault.label)}
+                      <Button
+                        type='button'
+                        variant='outline'
+                        onClick={retryPreview}
+                      >
+                        {t('Retry')}
+                      </Button>
+                    </div>
+                  ) : !snapshot || !price ? (
+                    <p role='status'>{t('Checking pricing…')}</p>
+                  ) : snapshot.metadata_state === 'ambiguous' ? (
+                    <p role='alert'>
+                      {t('More than one model record uses this name.')}
+                    </p>
+                  ) : newDuplicate ||
+                    (rename && snapshot.metadata_state === 'present') ? (
+                    <p role='alert'>
+                      {t(
+                        'A model with this name already exists. Review the existing record.'
+                      )}
+                    </p>
+                  ) : pickPrice && action ? (
+                    <PriceEditor
+                      price={price}
+                      editing={!!id}
+                      draft={draft}
+                      change={(d) => {
+                        setDraft(d)
+                        showNotice('')
+                        if (!conflicts) saving.clearFailure()
+                      }}
+                    />
+                  ) : (
+                    <>
+                      <PriceSummary price={price} />
+                      {!id && canKeep && (
+                        <p className='text-muted-foreground'>
+                          {t('Saving details will not change any prices.')}
+                        </p>
+                      )}
+                      {id && action && !rename && (
+                        <Button
+                          type='button'
+                          className={actionStyle}
+                          variant='outline'
+                          aria-disabled={!!detailsBlocked}
+                          aria-describedby={extras ? 'model-lock' : undefined}
+                          onClick={() => editPricing(true)}
+                        >
+                          {t(
+                            action === 'replace_existing'
+                              ? 'Edit base price'
+                              : 'Set base price'
+                          )}
+                        </Button>
+                      )}
+                    </>
+                  )}
+                  {editingPrice && (
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      className={actionStyle}
+                      onClick={() => editPricing(false)}
+                    >
+                      {t('End pricing edit')}
+                    </Button>
+                  )}
+                  {!!id && !rename && !editingPrice && (
+                    <Button
+                      type='button'
+                      variant='link'
+                      aria-disabled={!!detailsBlocked}
+                      aria-describedby={extras ? 'model-lock' : undefined}
+                      className={actionStyle + ' justify-self-start px-0'}
+                      onClick={openBulk}
+                    >
+                      {t('Open bulk pricing')}
+                      <ArrowUpRight />
+                    </Button>
+                  )}
+                </>
+              )}
+            </section>
+            {!editingPrice && !rename && (
+              <ModelOptions
+                fields={fields}
+                change={changed}
+                lockRule={amountLocked}
+              />
+            )}
+            {id && !editingPrice && !rename && (
+              <Availability
+                association={configuration?.association ?? null}
+                disabled={!!detailsBlocked}
+                openChannels={openChannels}
+              />
+            )}
+          </fieldset>
+        )}
+      </div>
+      <SheetFooter className='shrink-0 gap-2 border-t px-5 py-3'>
+        {!receipt && !!extras && !failure && !notice && (
+          <p
+            id='model-lock'
+            role='status'
+            className='text-muted-foreground text-xs'
+          >
+            {t(extras)}
+          </p>
+        )}
+        {!receipt && (busy || simpleStatus) && (
+          <div
+            ref={statusRef}
+            tabIndex={-1}
+            role='status'
+            className='text-sm break-words outline-none'
+          >
+            {t(
+              busy
+                ? failure
+                  ? 'Checking this model…'
+                  : 'Save in progress. Do not submit again.'
+                : simpleStatus
+            )}
+          </div>
+        )}
+
+        <div className='flex flex-wrap justify-end gap-2'>
+          <Button
+            type='button'
+            variant='outline'
+            className={actionStyle}
+            disabled={busy}
+            onClick={close}
+          >
+            {t(receipt || unavailable ? 'Back to model list' : 'Cancel')}
+          </Button>
+          {!receipt &&
+            !unavailable &&
+            (submittedElsewhere || conflicts ? (
+              <Button
+                type='button'
+                className={actionStyle}
+                disabled={busy}
+                onClick={() => {
+                  if (canResume || canUseLatest) finishReview()
+                  else void conflictAction()
+                }}
+              >
+                {t(
+                  canUseLatest
+                    ? 'Use the latest record'
+                    : canResume
+                      ? 'Review before saving again'
+                      : 'Check current record'
+                )}
+              </Button>
+            ) : (
+              <Button
+                type='button'
+                className={actionStyle}
+                disabled={!intent}
+                onClick={() => void submit()}
+              >
+                {busy && <Loader2 className='animate-spin' />}
+                {t(saveLabel)}
+              </Button>
+            ))}
+        </div>
+      </SheetFooter>
+    </>
   )
 }

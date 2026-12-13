@@ -59,23 +59,24 @@ type InternalLink =
         | 'gemini'
         | 'claude'
         | 'grok'
-        | 'user-agents'
-        | 'client-identity'
-        | 'model-pricing'
+        | 'upstream-error-rules'
         | 'channel-affinity'
         | 'model-deployment'
     }
   | {
       kind: 'dashboard'
-      section: 'overview' | 'models' | 'channels' | 'users'
+      section: 'overview' | 'models' | 'users'
     }
   | {
       kind: 'security-settings'
-      section: 'upstream-error-rules'
+      section: 'user-agents' | 'client-identity'
     }
   | {
       kind: 'plain'
-      to: '/channels' | '/models'
+      to:
+        | '/channels'
+        | '/models/metadata'
+        | '/system-settings/billing/model-pricing'
     }
 
 type OperationsCard = {
@@ -95,7 +96,7 @@ const PRIMARY_ACTIONS: OperationsCard[] = [
     icon: BadgeDollarSign,
     status: 'Official-only',
     cta: 'Open pricing',
-    link: { kind: 'model-settings', section: 'model-pricing' },
+    link: { kind: 'plain', to: '/system-settings/billing/model-pricing' },
   },
   {
     title: 'User-Agent profiles',
@@ -104,7 +105,7 @@ const PRIMARY_ACTIONS: OperationsCard[] = [
     icon: Globe,
     status: 'Hot path',
     cta: 'Manage UA',
-    link: { kind: 'model-settings', section: 'user-agents' },
+    link: { kind: 'security-settings', section: 'user-agents' },
   },
   {
     title: 'Client identity',
@@ -113,7 +114,7 @@ const PRIMARY_ACTIONS: OperationsCard[] = [
     icon: Fingerprint,
     status: 'Forced',
     cta: 'Manage IDs',
-    link: { kind: 'model-settings', section: 'client-identity' },
+    link: { kind: 'security-settings', section: 'client-identity' },
   },
   {
     title: 'Model analytics',
@@ -123,15 +124,6 @@ const PRIMARY_ACTIONS: OperationsCard[] = [
     status: 'Admin stats',
     cta: 'View models',
     link: { kind: 'dashboard', section: 'models' },
-  },
-  {
-    title: 'Channel analytics',
-    description:
-      'Drill into channel reliability, first-token latency, user spend, and channel-level trend data.',
-    icon: RadioTower,
-    status: 'Admin only',
-    cta: 'View channels',
-    link: { kind: 'dashboard', section: 'channels' },
   },
   {
     title: 'Claude thinking',
@@ -170,7 +162,7 @@ const SECONDARY_ACTIONS: OperationsCard[] = [
     icon: Sparkles,
     status: 'Catalog',
     cta: 'Open models',
-    link: { kind: 'plain', to: '/models' },
+    link: { kind: 'plain', to: '/models/metadata' },
   },
   {
     title: 'Channel settings',
@@ -197,7 +189,7 @@ const SECONDARY_ACTIONS: OperationsCard[] = [
     icon: AlertTriangle,
     status: 'Anti-poison',
     cta: 'Open rules',
-    link: { kind: 'security-settings', section: 'upstream-error-rules' },
+    link: { kind: 'model-settings', section: 'upstream-error-rules' },
   },
 ]
 
@@ -592,8 +584,9 @@ function ActionLink(props: { action: OperationsCard }) {
       </Link>
     )
   }
+  const destination: string = link.to
   return (
-    <Link to={link.to} className={className}>
+    <Link to={destination} className={className}>
       {props.action.cta}
     </Link>
   )

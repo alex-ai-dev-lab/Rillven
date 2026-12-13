@@ -21,6 +21,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
@@ -38,10 +39,11 @@ import {
   Info,
   Loader2,
   Settings,
-  Trash2,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/auth-store'
+import { ROLE } from '@/lib/roles'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { Button } from '@/components/ui/button'
@@ -70,7 +72,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
   DataTableBulkActions as BulkActionsToolbar,
   DataTablePagination,
@@ -85,12 +86,15 @@ import {
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
 import { StatusBadge } from '@/components/status-badge'
-import { updateChannel } from '../../api'
 import {
   channelsQueryKeys,
   formatResponseTime,
   handleTestChannel,
 } from '../../lib'
+import {
+  ChannelTestSession,
+  matchingModels,
+} from '../../lib/channel-test-session'
 import type {
   Channel,
   GetChannelsResponse,
@@ -210,8 +214,6 @@ const STREAM_INCOMPATIBLE_ENDPOINTS = new Set([
 
 const MODEL_PRICE_ERROR_CODE = 'model_price_error'
 const FAILURE_SUMMARY_MAX_LENGTH = 96
-const BATCH_TEST_CONCURRENCY = 5
-const BATCH_TEST_DELAY_MS = 100
 
 type FailureStatusDisplay = {
   summary: string
@@ -222,10 +224,6 @@ type FailureDetailsState = {
   model: string
   summary: string
   details: string
-}
-
-function sleep(ms: number) {
-  return new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 }
 
 function normalizeInlineError(errorText: string) {
@@ -304,13 +302,22 @@ export function ChannelTestDialog({
 }: ChannelTestDialogProps) {
   const { currentRow } = useChannels()
 
-  if (!currentRow) {
+  const scope = useAuthStore((state) =>
+    [state.auth.sessionVersion, state.auth.user?.role].join(':')
+  )
+  if (!open || !currentRow) {
     return null
   }
 
   return (
     <ChannelTestDialogContent
-      key={currentRow.id}
+      key={JSON.stringify([
+        scope,
+        currentRow.id,
+        currentRow.config_version,
+        currentRow.models,
+        currentRow.model_mapping,
+      ])}
       open={open}
       onOpenChange={onOpenChange}
       currentRow={currentRow}
@@ -326,7 +333,7 @@ function ChannelTestDialogContent({
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const currentChannelId = currentRow.id
-  const batchStopRequestedRef = useRef(false)
+  const sessionRef = useRef<ChannelTestSession | null>(null)
   const batchProgressToastIdRef = useRef<ReturnType<
     typeof toast.loading
   > | null>(null)
@@ -341,12 +348,6 @@ function ChannelTestDialogContent({
   const [isBatchTesting, setIsBatchTesting] = useState(false)
   const [isBatchStopRequested, setIsBatchStopRequested] = useState(false)
   const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null)
-  const [removedModels, setRemovedModels] = useState<Set<string>>(
-    () => new Set()
-  )
-  const [isDeleteFailedDialogOpen, setIsDeleteFailedDialogOpen] =
-    useState(false)
-  const [isDeletingFailed, setIsDeletingFailed] = useState(false)
   const [failureDetails, setFailureDetails] =
     useState<FailureDetailsState | null>(null)
   const [pagination, setPagination] = useState({
@@ -393,33 +394,29 @@ function ChannelTestDialogContent({
     })
   }, [batchProgress, dismissBatchProgressToast, isBatchStopRequested, t])
 
-  useEffect(() => dismissBatchProgressToast, [dismissBatchProgressToast])
+  useLayoutEffect(() => {
+    const session = new ChannelTestSession()
+    sessionRef.current = session
+    return () => {
+      session.close()
+      dismissBatchProgressToast()
+    }
+  }, [dismissBatchProgressToast])
 
-  const resetState = useCallback(() => {
-    batchStopRequestedRef.current = true
-    setEndpointType('auto')
-    setIsStreamTest(true)
-    setSearchTerm('')
+  const clearResults = useCallback(() => {
     setTestResults({})
-    setRowSelection({})
-    setTestingModels(() => new Set())
-    setIsBatchTesting(false)
-    setIsBatchStopRequested(false)
-    setBatchProgress(null)
-    setRemovedModels(() => new Set())
-    setIsDeleteFailedDialogOpen(false)
-    setIsDeletingFailed(false)
     setFailureDetails(null)
-    setPagination({ pageIndex: 0, pageSize: 30 })
+    setRowSelection({})
   }, [])
 
   const streamDisabled = STREAM_INCOMPATIBLE_ENDPOINTS.has(endpointType)
   const effectiveStreamTest = !streamDisabled && isStreamTest
 
-  const handleEndpointTypeChange = useCallback((value: string | null) => {
-    if (value === null) return
+  const handleEndpointTypeChange = (value: string | null) => {
+    if (value === null || value === endpointType) return
+    clearResults()
     setEndpointType(value)
-  }, [])
+  }
 
   const handleSearchTermChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
@@ -434,34 +431,21 @@ function ChannelTestDialogContent({
   const modelsValue = currentRow.models
   const defaultTestModel = currentRow.test_model?.trim()
 
-  const baseModels = useMemo(() => {
-    if (!modelsValue) return []
-    return modelsValue
-      .split(',')
-      .map((model) => model.trim())
-      .filter(Boolean)
-  }, [modelsValue])
-
   const models = useMemo(
-    () => baseModels.filter((model) => !removedModels.has(model)),
-    [baseModels, removedModels]
+    () => matchingModels(modelsValue ?? '', ''),
+    [modelsValue]
   )
-
+  const filteredModels = useMemo(
+    () => matchingModels(modelsValue ?? '', searchTerm),
+    [modelsValue, searchTerm]
+  )
   const successModels = useMemo(
-    () => models.filter((model) => testResults[model]?.status === 'success'),
-    [models, testResults]
+    () =>
+      filteredModels.filter(
+        (model) => testResults[model]?.status === 'success'
+      ),
+    [filteredModels, testResults]
   )
-
-  const failedModels = useMemo(
-    () => models.filter((model) => testResults[model]?.status === 'error'),
-    [models, testResults]
-  )
-
-  const filteredModels = useMemo(() => {
-    if (!searchTerm) return models
-    const keyword = searchTerm.toLowerCase()
-    return models.filter((model) => model.toLowerCase().includes(keyword))
-  }, [models, searchTerm])
 
   const tableData = useMemo<ModelRow[]>(
     () => filteredModels.map((model) => ({ model })),
@@ -490,7 +474,7 @@ function ChannelTestDialogContent({
 
   const updateChannelTestCache = useCallback(
     (patch?: ChannelTestCachePatch) => {
-      if (!patch) return
+      if (!patch || !sessionRef.current?.active) return
 
       queryClient.setQueriesData<ChannelListCache>(
         { queryKey: channelsQueryKeys.lists() },
@@ -500,7 +484,12 @@ function ChannelTestDialogContent({
 
           let changed = false
           const nextItems = data.items.map((channel) => {
-            if (channel.id !== currentChannelId) return channel
+            if (
+              channel.id !== currentChannelId ||
+              channel.config_version !== currentRow.config_version ||
+              channel.test_time > patch.testTime
+            )
+              return channel
 
             changed = true
             return {
@@ -522,27 +511,25 @@ function ChannelTestDialogContent({
         }
       )
     },
-    [currentChannelId, queryClient]
+    [currentChannelId, currentRow.config_version, queryClient]
   )
 
   const refreshChannelLists = useCallback(
     (patch?: ChannelTestCachePatch) => {
+      if (!sessionRef.current?.active) return
+      // Optimistic only. Never replay a stale measurement over a later server read.
       updateChannelTestCache(patch)
-      void queryClient
-        .invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-        .then(() => updateChannelTestCache(patch))
-        .catch(() => undefined)
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
     },
     [queryClient, updateChannelTestCache]
   )
 
   const testSingleModel = useCallback(
-    async (
-      model: string,
-      silent = false,
-      refreshList = true
-    ): Promise<TestResult | undefined> => {
-      if (!currentRow) return
+    async (model: string, inBatch = false): Promise<TestResult | undefined> => {
+      const session = sessionRef.current
+      if (!session?.claim(model, inBatch)) return
 
       markModelTesting(model, true)
       updateTestResult(model, { status: 'testing' })
@@ -556,9 +543,11 @@ function ChannelTestDialogContent({
             testModel: model,
             endpointType: endpointType === 'auto' ? undefined : endpointType,
             stream: effectiveStreamTest,
-            silent,
+            silent: inBatch,
+            signal: session.signal,
           },
           (success, responseTime, error, errorCode) => {
+            if (!session.active) return
             const completedAt = Date.now()
             finalResult = {
               status: success ? 'success' : 'error',
@@ -571,6 +560,7 @@ function ChannelTestDialogContent({
           }
         )
       } catch (error: unknown) {
+        if (!session.active) return
         finalResult = {
           status: 'error',
           completedAt: Date.now(),
@@ -578,8 +568,9 @@ function ChannelTestDialogContent({
         }
         updateTestResult(model, finalResult)
       } finally {
-        markModelTesting(model, false)
-        if (refreshList) {
+        session.release(model)
+        if (session.active) markModelTesting(model, false)
+        if (session.active && !inBatch) {
           refreshChannelLists(
             createChannelTestCachePatch(
               finalResult?.responseTime,
@@ -604,7 +595,7 @@ function ChannelTestDialogContent({
   const handleStopBatchTest = useCallback(() => {
     if (!isBatchTesting || isBatchStopRequested) return
 
-    batchStopRequestedRef.current = true
+    sessionRef.current?.stop()
     setIsBatchStopRequested(true)
   }, [isBatchStopRequested, isBatchTesting])
 
@@ -615,7 +606,8 @@ function ChannelTestDialogContent({
       ]
       if (!uniqueModels.length) return
 
-      batchStopRequestedRef.current = false
+      const session = sessionRef.current
+      if (!session?.startBatch()) return
       setIsBatchTesting(true)
       setIsBatchStopRequested(false)
       setBatchProgress({
@@ -654,51 +646,26 @@ function ChannelTestDialogContent({
           })
         }
 
-        for (
-          let startIndex = 0;
-          startIndex < uniqueModels.length;
-          startIndex += BATCH_TEST_CONCURRENCY
-        ) {
-          if (batchStopRequestedRef.current) {
-            break
+        await session.run(uniqueModels, async (modelName) => {
+          let result: TestResult | undefined
+          try {
+            result = await testSingleModel(modelName, true)
+          } catch (error: unknown) {
+            if (!session.active) return
+            result = createFallbackResult(error)
+            updateTestResult(modelName, result)
           }
-
-          const batch = uniqueModels.slice(
-            startIndex,
-            startIndex + BATCH_TEST_CONCURRENCY
-          )
-          const batchPromises = batch.map(async (modelName) => {
-            try {
-              const result = await testSingleModel(modelName, true, false)
-              const finalResult = result ?? createFallbackResult()
-              if (!result) {
-                updateTestResult(modelName, finalResult)
-              }
-              recordBatchResult(finalResult)
-              return finalResult
-            } catch (error: unknown) {
-              const fallbackResult = createFallbackResult(error)
-              updateTestResult(modelName, fallbackResult)
-              recordBatchResult(fallbackResult)
-              return fallbackResult
-            }
-          })
-
-          await Promise.allSettled(batchPromises)
-
-          if (
-            batchStopRequestedRef.current ||
-            startIndex + BATCH_TEST_CONCURRENCY >= uniqueModels.length
-          ) {
-            break
+          if (!session.active) return
+          if (!result) {
+            result = createFallbackResult()
+            updateTestResult(modelName, result)
           }
-
-          await sleep(BATCH_TEST_DELAY_MS)
-        }
+          recordBatchResult(result)
+        })
+        if (!session.active) return
 
         resultPatch = getLatestChannelTestCachePatch(results)
-        const stopped =
-          batchStopRequestedRef.current && completedCount < uniqueModels.length
+        const stopped = session.stopped && completedCount < uniqueModels.length
 
         dismissBatchProgressToast()
         if (stopped) {
@@ -731,12 +698,14 @@ function ChannelTestDialogContent({
           )
         }
       } finally {
-        batchStopRequestedRef.current = false
-        setIsBatchTesting(false)
-        setIsBatchStopRequested(false)
-        setBatchProgress(null)
-        setRowSelection({})
-        refreshChannelLists(resultPatch)
+        session.finishBatch()
+        if (session.active) {
+          setIsBatchTesting(false)
+          setIsBatchStopRequested(false)
+          setBatchProgress(null)
+          setRowSelection({})
+          refreshChannelLists(resultPatch)
+        }
       }
     },
     [
@@ -758,62 +727,11 @@ function ChannelTestDialogContent({
     })
   }, [successModels])
 
-  const handleDeleteFailedModels = useCallback(async () => {
-    const failed = models.filter(
-      (model) => testResults[model]?.status === 'error'
-    )
-    if (!failed.length) {
-      setIsDeleteFailedDialogOpen(false)
-      return
-    }
-
-    const failedSet = new Set(failed)
-    const remaining = models.filter((model) => !failedSet.has(model))
-
-    setIsDeletingFailed(true)
-    try {
-      const response = await updateChannel(currentRow.id, {
-        models: remaining.join(','),
-      })
-      if (response.success) {
-        setRemovedModels((prev) => {
-          const next = new Set(prev)
-          for (const model of failed) next.add(model)
-          return next
-        })
-        setTestResults((prev) => {
-          const next = { ...prev }
-          for (const model of failed) delete next[model]
-          return next
-        })
-        setRowSelection((prev) => {
-          const next = { ...prev }
-          for (const model of failed) delete next[model]
-          return next
-        })
-        toast.success(
-          t('Deleted {{count}} failed models', { count: failed.length })
-        )
-        refreshChannelLists()
-        setIsDeleteFailedDialogOpen(false)
-      } else {
-        toast.error(response.message || t('Failed to delete failed models'))
-      }
-    } catch (error: unknown) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : t('Failed to delete failed models')
-      )
-    } finally {
-      setIsDeletingFailed(false)
-    }
-  }, [currentRow.id, models, refreshChannelLists, t, testResults])
-
   const handleClose = useCallback(() => {
-    resetState()
+    sessionRef.current?.close()
+    dismissBatchProgressToast()
     onOpenChange(false)
-  }, [onOpenChange, resetState])
+  }, [onOpenChange, dismissBatchProgressToast])
 
   const handleDialogOpenChange = useCallback(
     (nextOpen: boolean) => {
@@ -841,7 +759,9 @@ function ChannelTestDialogContent({
               table.getIsSomeRowsSelected() && !table.getIsAllRowsSelected()
             }
             onCheckedChange={(value) => table.toggleAllRowsSelected(!!value)}
-            aria-label={t('Select all models')}
+            aria-label={t('Select all {{count}} matching models', {
+              count: filteredModels.length,
+            })}
           />
         ),
         cell: ({ row }) => (
@@ -944,6 +864,7 @@ function ChannelTestDialogContent({
     ],
     [
       defaultTestModel,
+      filteredModels.length,
       isBatchTesting,
       t,
       testResults,
@@ -991,6 +912,7 @@ function ChannelTestDialogContent({
             <div className='grid gap-2'>
               <Label htmlFor='endpoint-type'>{t('Endpoint Type')}</Label>
               <Select
+                disabled={isAnyTesting}
                 items={endpointSelectItems}
                 value={endpointType}
                 onValueChange={handleEndpointTypeChange}
@@ -1032,8 +954,11 @@ function ChannelTestDialogContent({
                 <Switch
                   id='stream-toggle'
                   checked={effectiveStreamTest}
-                  onCheckedChange={setIsStreamTest}
-                  disabled={streamDisabled}
+                  onCheckedChange={(next) => {
+                    clearResults()
+                    setIsStreamTest(next)
+                  }}
+                  disabled={streamDisabled || isAnyTesting}
                 />
                 <span className='text-sm'>
                   {effectiveStreamTest ? t('Enabled') : t('Disabled')}
@@ -1050,7 +975,9 @@ function ChannelTestDialogContent({
               <div className='min-w-0 space-y-2'>
                 <p className='text-sm font-medium'>{t('Channel models')}</p>
                 <p className='text-muted-foreground text-xs'>
-                  {t('Select models to run batch tests.')}
+                  {t(
+                    'Select models to copy. Batch testing runs on all matches.'
+                  )}
                 </p>
                 <div className='flex flex-wrap items-center gap-2'>
                   {isBatchTesting ? (
@@ -1082,18 +1009,6 @@ function ChannelTestDialogContent({
                           <CheckCircle2 data-icon='inline-start' />
                           {t('Select successful models ({{count}})', {
                             count: successModels.length,
-                          })}
-                        </Button>
-                      )}
-                      {failedModels.length > 0 && (
-                        <Button
-                          variant='outline'
-                          size='sm'
-                          onClick={() => setIsDeleteFailedDialogOpen(true)}
-                        >
-                          <Trash2 data-icon='inline-start' />
-                          {t('Delete failed models ({{count}})', {
-                            count: failedModels.length,
                           })}
                         </Button>
                       )}
@@ -1155,19 +1070,6 @@ function ChannelTestDialogContent({
           </div>
         </div>
       </Dialog>
-      <ConfirmDialog
-        open={isDeleteFailedDialogOpen}
-        onOpenChange={setIsDeleteFailedDialogOpen}
-        title={t('Delete failed models')}
-        desc={t(
-          'This removes {{count}} failed models from this channel. This action cannot be undone.',
-          { count: failedModels.length }
-        )}
-        destructive
-        isLoading={isDeletingFailed}
-        confirmText={t('Delete')}
-        handleConfirm={handleDeleteFailedModels}
-      />
       <FailureDetailsSheet
         details={failureDetails}
         onOpenChange={(sheetOpen) => {
@@ -1262,11 +1164,12 @@ function FailureResultContent({
   onOpenDetails: (details: FailureDetailsState) => void
 }) {
   const { t } = useTranslation()
+  const isRoot = useAuthStore(
+    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
+  )
   const errorText = result.error?.trim()
   const isModelPriceError = result.errorCode === MODEL_PRICE_ERROR_CODE
-  const modelPriceSummary = t(
-    'Model price is not configured. Please complete model pricing in settings.'
-  )
+  const modelPriceSummary = t('Pricing could not be calculated for this test.')
   const { summary, details } = getFailureStatusDisplay({
     errorText,
     fallbackSummary: t('Test failed'),
@@ -1277,20 +1180,28 @@ function FailureResultContent({
   return (
     <div className='flex min-w-0 items-center gap-2 text-xs whitespace-normal'>
       <p className='text-muted-foreground line-clamp-2 min-w-0 flex-1 leading-snug wrap-break-word'>
-        {summary}
+        {isModelPriceError && !isRoot
+          ? t(
+              'Pricing could not be calculated. Ask a super admin to check the rules.'
+            )
+          : summary}
       </p>
       <div className='flex shrink-0 flex-wrap items-center justify-end gap-1.5'>
-        {isModelPriceError && (
+        {isModelPriceError && isRoot && (
           <Button
             variant='outline'
             size='sm'
             className='h-7 w-fit px-2 text-xs'
             onClick={() =>
-              window.open('/system-settings/billing/model-pricing', '_blank')
+              window.open(
+                '/system-settings/billing/model-pricing',
+                '_blank',
+                'noopener,noreferrer'
+              )
             }
           >
             <Settings className='mr-1 h-3 w-3 shrink-0' />
-            {t('Go to Settings')}
+            {t('Open model pricing')}
           </Button>
         )}
         {details && (

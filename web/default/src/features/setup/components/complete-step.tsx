@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { CheckCircle2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { Separator } from '@/components/ui/separator'
 import { StatusBadge } from '@/components/status-badge'
 import type { SetupFormValues, SetupStatus } from '../types'
 
@@ -64,9 +63,9 @@ export function CompleteStep({ status, values }: CompleteStepProps) {
         </p>
       </div>
 
-      <div className='bg-card w-full rounded-xl border p-6 text-left shadow-sm sm:p-8'>
-        <dl className='grid gap-6'>
-          <div className='space-y-1.5'>
+      <div className='bg-card w-full rounded-xl border p-4 text-left shadow-sm sm:p-6'>
+        <dl className='grid divide-y'>
+          <div className='space-y-1.5 py-4 first:pt-0 last:pb-0'>
             <dt className='text-muted-foreground text-xs font-medium tracking-wide uppercase'>
               {t('Database')}
             </dt>
@@ -80,9 +79,7 @@ export function CompleteStep({ status, values }: CompleteStepProps) {
             </dd>
           </div>
 
-          <Separator />
-
-          <div className='space-y-1.5'>
+          <div className='space-y-1.5 py-4 first:pt-0 last:pb-0'>
             <dt className='text-muted-foreground text-xs font-medium tracking-wide uppercase'>
               {t('Administrator account')}
             </dt>
@@ -93,9 +90,7 @@ export function CompleteStep({ status, values }: CompleteStepProps) {
             </dd>
           </div>
 
-          <Separator />
-
-          <div className='space-y-1.5'>
+          <div className='space-y-1.5 py-4 first:pt-0 last:pb-0'>
             <dt className='text-muted-foreground text-xs font-medium tracking-wide uppercase'>
               {t('Usage mode')}
             </dt>

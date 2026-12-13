@@ -41,6 +41,7 @@ import {
 } from '../api'
 import { CHANNEL_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import type { ChannelTestResponse, CopyChannelParams } from '../types'
+import { channelTestFailure } from './channel-test-session'
 
 // ============================================================================
 // Query Keys
@@ -59,7 +60,11 @@ function getChannelTestResponseTime(
   response: ChannelTestResponse
 ): number | undefined {
   const responseTime = response.data?.response_time
-  if (typeof responseTime === 'number' && Number.isFinite(responseTime)) {
+  if (
+    typeof responseTime === 'number' &&
+    Number.isFinite(responseTime) &&
+    responseTime >= 0
+  ) {
     return responseTime
   }
 
@@ -275,6 +280,7 @@ export async function handleTestChannel(
     endpointType?: string
     stream?: boolean
     silent?: boolean
+    signal?: AbortSignal
   },
   onTestComplete?: (
     success: boolean,
@@ -295,48 +301,48 @@ export async function handleTestChannel(
         }
       : undefined
 
+  if (options?.signal?.aborted) return
+  let response: ChannelTestResponse | undefined
+  let failure: unknown
   try {
-    const response = await testChannel(id, payload)
+    response = await testChannel(id, payload, options?.signal)
+    failure = response
+  } catch (error: unknown) {
+    failure = (error as { response?: { data?: unknown } } | null)?.response
+      ?.data
+  }
+  if (options?.signal?.aborted) return
+  const target = getChannelTestLabel(options)
+  if (response?.success === true) {
     const responseTime = getChannelTestResponseTime(response)
     const duration = formatChannelTestDuration(responseTime)
-    const target = getChannelTestLabel(options)
-    if (response.success) {
-      if (!options?.silent) {
-        toast.success(
-          i18next.t('{{target}} test succeeded', { target }),
-          duration
-            ? {
-                description: i18next.t('Response time: {{duration}}', {
-                  duration,
-                }),
-              }
-            : undefined
-        )
-      }
-      onTestComplete?.(true, responseTime)
-    } else {
-      const errorMsg = response.message || i18next.t(ERROR_MESSAGES.TEST_FAILED)
-      if (!options?.silent) {
-        toast.error(i18next.t('{{target}} test failed', { target }), {
-          description: response.error_code
-            ? `${errorMsg} (${response.error_code})`
-            : errorMsg,
-        })
-      }
-      onTestComplete?.(false, responseTime, errorMsg, response.error_code)
-    }
-  } catch (_error: unknown) {
-    const err = _error as { response?: { data?: { message?: string } } }
-    const errorMsg =
-      err?.response?.data?.message || i18next.t(ERROR_MESSAGES.TEST_FAILED)
-    const target = getChannelTestLabel(options)
     if (!options?.silent) {
-      toast.error(i18next.t('{{target}} test failed', { target }), {
-        description: errorMsg,
-      })
+      toast.success(
+        i18next.t('{{target}} test succeeded', { target }),
+        duration
+          ? {
+              description: i18next.t('Response time: {{duration}}', {
+                duration,
+              }),
+            }
+          : undefined
+      )
     }
-    onTestComplete?.(false, undefined, errorMsg)
+    onTestComplete?.(true, responseTime)
+    return
   }
+
+  const { code, message } = channelTestFailure(
+    failure,
+    i18next.t(ERROR_MESSAGES.TEST_FAILED),
+    i18next.t('Pricing could not be calculated for this test.')
+  )
+  if (!options?.silent) {
+    toast.error(i18next.t('{{target}} test failed', { target }), {
+      description: message,
+    })
+  }
+  onTestComplete?.(false, undefined, message, code)
 }
 
 /**

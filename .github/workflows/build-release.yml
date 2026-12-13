@@ -74,7 +74,7 @@ jobs:
           fetch-depth: 0
 
       - name: 验证发布身份边界
-        run: node --test scripts/release-metadata.test.mjs
+        run: node --test scripts/release-metadata.test.mjs scripts/verify-release-assets.test.mjs
 
       - name: Verify immutable release source
         env:

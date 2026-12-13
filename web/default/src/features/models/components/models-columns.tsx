@@ -73,7 +73,7 @@ export function useModelsColumns(vendors: Vendor[] = []): ColumnDef<Model>[] {
           checked={table.getIsAllPageRowsSelected()}
           indeterminate={table.getIsSomePageRowsSelected()}
           onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-          aria-label={t('Select all')}
+          aria-label={t('Select all models on this page')}
         />
       ),
       cell: ({ row }) => (
@@ -203,7 +203,7 @@ export function useModelsColumns(vendors: Vendor[] = []): ColumnDef<Model>[] {
     // Status column
     {
       accessorKey: 'status',
-      header: t('Status'),
+      header: t('Catalog visibility'),
       meta: { mobileBadge: true },
       cell: ({ row }) => {
         const status = row.getValue('status') as number
@@ -217,7 +217,7 @@ export function useModelsColumns(vendors: Vendor[] = []): ColumnDef<Model>[] {
             copyable={false}
             className='-ml-1.5 max-w-none shrink-0'
           >
-            {config.label}
+            {status === 1 ? t('Catalog: on') : t('Catalog: off')}
           </StatusBadge>
         )
       },
@@ -228,7 +228,7 @@ export function useModelsColumns(vendors: Vendor[] = []): ColumnDef<Model>[] {
         if (value.includes('disabled')) return status !== 1
         return false
       },
-      size: 110,
+      size: 145,
       minSize: 110,
       enableSorting: false,
     },

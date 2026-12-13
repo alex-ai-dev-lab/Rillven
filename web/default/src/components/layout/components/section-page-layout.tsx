@@ -56,6 +56,7 @@ SectionPageLayoutBreadcrumb.displayName = 'SectionPageLayout.Breadcrumb'
 export type SectionPageLayoutProps = {
   children: ReactNode
   fixedContent?: boolean
+  settingsWorkspace?: boolean
   'data-visual-region'?: string
 }
 
@@ -86,6 +87,7 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
     }
   })
 
+  const settingsWorkspace = props.settingsWorkspace && !props.fixedContent
   const hasHeading =
     title != null ||
     description != null ||
@@ -96,7 +98,12 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
     <PageFooterProvider container={footerContainer}>
       <Main
         data-visual-region={props['data-visual-region'] ?? 'section-page'}
-        className='touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain md:touch-auto md:overflow-hidden'
+        data-settings-workspace={settingsWorkspace || undefined}
+        className={
+          settingsWorkspace
+            ? 'overflow-x-hidden overflow-y-auto overscroll-contain'
+            : 'touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain md:touch-auto md:overflow-hidden'
+        }
       >
         {hasHeading ? (
           <div
@@ -105,9 +112,21 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
           >
             {breadcrumb != null && <div className='mb-3'>{breadcrumb}</div>}
             <div className='flex flex-wrap items-start justify-between gap-x-4 gap-y-3'>
-              <div className='min-w-0 flex-1'>
+              <div
+                className={
+                  settingsWorkspace
+                    ? 'min-w-0 flex-[1_1_max-content]'
+                    : 'min-w-0 flex-1'
+                }
+              >
                 {title != null ? (
-                  <h1 className='truncate text-xl leading-7 font-medium tracking-tight'>
+                  <h1
+                    className={
+                      settingsWorkspace
+                        ? 'font-semibold wrap-anywhere'
+                        : 'truncate text-xl leading-7 font-medium tracking-tight'
+                    }
+                  >
                     {title}
                   </h1>
                 ) : null}
@@ -118,7 +137,13 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
                 ) : null}
               </div>
               {actions != null && (
-                <div className='flex shrink-0 flex-wrap items-center justify-end gap-2'>
+                <div
+                  className={
+                    settingsWorkspace
+                      ? 'ms-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2'
+                      : 'flex shrink-0 flex-wrap items-center justify-end gap-2'
+                  }
+                >
                   {actions}
                 </div>
               )}
@@ -128,9 +153,11 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
 
         <div
           className={
-            props.fixedContent
-              ? `w-full min-w-0 shrink-0 overflow-visible px-4 pb-6 md:min-h-0 md:flex-1 md:overflow-hidden md:px-6 lg:px-8 ${hasHeading ? 'pt-4' : ''}`
-              : `w-full min-w-0 shrink-0 overflow-visible px-4 pb-8 md:min-h-0 md:flex-1 md:touch-pan-y md:[scrollbar-gutter:stable] md:overflow-x-hidden md:overflow-y-auto md:overscroll-contain md:px-6 lg:px-8 ${hasHeading ? 'pt-4' : ''}`
+            settingsWorkspace
+              ? `w-full min-w-0 flex-none px-4 pb-8 md:px-6 lg:px-8 ${hasHeading ? 'pt-4' : ''}`
+              : props.fixedContent
+                ? `w-full min-w-0 shrink-0 overflow-visible px-4 pb-6 md:min-h-0 md:flex-1 md:overflow-hidden md:px-6 lg:px-8 ${hasHeading ? 'pt-4' : ''}`
+                : `w-full min-w-0 shrink-0 overflow-visible px-4 pb-8 md:min-h-0 md:flex-1 md:touch-pan-y md:[scrollbar-gutter:stable] md:overflow-x-hidden md:overflow-y-auto md:overscroll-contain md:px-6 lg:px-8 ${hasHeading ? 'pt-4' : ''}`
           }
           data-visual-region='page-content'
         >

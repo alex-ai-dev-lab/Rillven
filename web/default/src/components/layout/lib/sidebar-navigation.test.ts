@@ -57,10 +57,10 @@ describe('task menu compatibility', () => {
       )
     ).not.toContain('/keys')
     expect(urls(filter('{"admin":{"setting":false}}'))).not.toContain(
-      '/system-settings/operations/overview'
+      '/system-settings'
     )
     expect(urls(filter('', '{"admin":{"setting":false}}'))).not.toContain(
-      '/system-settings/operations/overview'
+      '/system-settings'
     )
   })
   test('public pricing flag AND legacy console.pricing control shortcut', () => {
@@ -85,11 +85,9 @@ describe('task menu compatibility', () => {
     'roles independent of group id: %i',
     (role) => {
       expect(urls(filter('', '', role)).includes('/channels')).toBe(role >= 10)
-      expect(
-        urls(filter('', '', role)).includes(
-          '/system-settings/operations/overview'
-        )
-      ).toBe(role === 100)
+      expect(urls(filter('', '', role)).includes('/system-settings')).toBe(
+        role === 100
+      )
       expect(
         canAccessMenuItem(
           { title: 'deep', url: '/system-settings/site/notice' },
@@ -241,7 +239,7 @@ describe('root task navigation (actual filtered path)', () => {
       '/subscriptions',
       '/redemption-codes',
       '/group-settings',
-      '/system-settings/site',
+      '/system-settings',
     ]) {
       expect(urls).toContain(url)
     }
@@ -253,7 +251,7 @@ describe('root task navigation (actual filtered path)', () => {
 
   test('role 10 never receives root-only settings commands', () => {
     const urls = flatUrls(taskGroups(10))
-    expect(urls).not.toContain('/system-settings/site')
+    expect(urls).not.toContain('/system-settings')
     expect(urls).not.toContain('/group-settings')
     expect(urls).toContain('/channels')
     expect(urls).toContain('/models/metadata')
@@ -267,7 +265,7 @@ describe('root task navigation (actual filtered path)', () => {
     expect(urls).toContain('/usage-logs/common')
     expect(urls).not.toContain('/channels')
     expect(urls).not.toContain('/users')
-    expect(urls).not.toContain('/system-settings/site')
+    expect(urls).not.toContain('/system-settings')
   })
 
   test('three log tabs keep unique section-registry headings', () => {

@@ -36,31 +36,36 @@ import {
   handleBatchDisableModels,
   handleBatchDeleteModels,
 } from '../lib'
+import { modelSelectionKey } from '../lib/model-list'
 import type { Model } from '../types'
 
-interface DataTableBulkActionsProps<TData> {
-  table: Table<TData>
+export function DataTableBulkActions({ table }: { table: Table<Model> }) {
+  const selectedModels = table
+    .getFilteredSelectedRowModel()
+    .rows.map((row) => row.original)
+  if (!selectedModels.length) return null
+  // Changing the actual targets, including a same-ID rename, dismisses the
+  // old destructive confirmation. Reordering unchanged rows does not.
+  return (
+    <ModelSelectionActions
+      key={modelSelectionKey(selectedModels)}
+      table={table}
+      selectedModels={selectedModels}
+    />
+  )
 }
 
-export function DataTableBulkActions<TData>({
+function ModelSelectionActions({
   table,
-}: DataTableBulkActionsProps<TData>) {
+  selectedModels,
+}: {
+  table: Table<Model>
+  selectedModels: Model[]
+}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
-
-  const selectedRows = table.getFilteredSelectedRowModel().rows
-  const selectedIds = selectedRows.reduce<number[]>((ids, row) => {
-    const id = (row.original as Model).id
-
-    if (typeof id === 'number') {
-      ids.push(id)
-    }
-
-    return ids
-  }, [])
-
-  const selectedModels = selectedRows.map((row) => row.original as Model)
+  const selectedIds = selectedModels.map((row) => row.id)
 
   const handleClearSelection = () => {
     table.resetRowSelection()

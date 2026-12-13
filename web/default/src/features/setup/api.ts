@@ -19,8 +19,18 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/api'
 import type { SetupFormValues, SetupResponse } from './types'
 
-export async function getSetupStatus(): Promise<SetupResponse> {
+export function getSetupStatus() {
+  return requestStatus(false)
+}
+
+export function readWizardStatus() {
+  return requestStatus(true)
+}
+
+async function requestStatus(silent: boolean): Promise<SetupResponse> {
   const res = await api.get('/api/setup', {
+    skipBusinessError: silent,
+    skipErrorHandler: silent,
     // We want fresh status on every visit.
     params: {
       t: Date.now(),
@@ -32,7 +42,11 @@ export async function getSetupStatus(): Promise<SetupResponse> {
 export async function submitSetup(
   payload: Record<string, unknown>
 ): Promise<SetupResponse> {
-  const res = await api.post('/api/setup', payload)
+  const res = await api.post('/api/setup', payload, {
+    // The wizard keeps one inline notice beside its next action.
+    skipBusinessError: true,
+    skipErrorHandler: true,
+  })
   return res.data
 }
 

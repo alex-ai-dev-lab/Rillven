@@ -1049,6 +1049,65 @@ body[data-snowapi-console='true'] .snowapi-astryx-content {
   background: var(--background);
 }
 
+/* Only settings opts into a single vertical scroller. Keep table gestures local. */
+body[data-snowapi-console='true']
+  .snowapi-astryx-content
+  [data-settings-workspace] {
+  > [data-visual-region='page-content'] {
+    overflow: visible;
+    scrollbar-gutter: auto;
+  }
+
+  > [data-visual-region='page-heading'] {
+    h1 {
+      font-size: 1.5rem;
+      line-height: 2rem;
+      font-weight: 600;
+    }
+
+    button {
+      max-width: 100%;
+      height: auto;
+      min-height: 2rem;
+      padding-block: 0.25rem;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      scroll-margin-block: 5px;
+    }
+
+    button > span {
+      min-width: 0;
+      white-space: normal;
+    }
+
+    @media (max-width: 50rem) {
+      h1 {
+        font-size: 1.3125rem;
+        line-height: 1.75rem;
+      }
+    }
+
+    @media (any-pointer: coarse) {
+      button {
+        min-height: 44px;
+        min-width: 44px;
+      }
+    }
+
+    @media (max-height: 25rem) {
+      button {
+        padding-block: 1px;
+        line-height: 1.45;
+      }
+    }
+  }
+
+  :is(button, a[href], [role='switch'], [role='combobox']):focus-visible {
+    outline: 2px solid var(--foreground);
+    outline-offset: 2px;
+  }
+}
+
 body[data-snowapi-console='true']
   .snowapi-astryx-content
   [data-visual-region='page-heading'] {

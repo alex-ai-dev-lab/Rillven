@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
+import { legacyDestination } from '@/features/system-settings/settings-links'
 import { SiteSettings } from '@/features/system-settings/site'
 import {
   SITE_DEFAULT_SECTION,
@@ -27,6 +28,9 @@ export const Route = createFileRoute(
   '/_authenticated/system-settings/site/$section'
 )({
   beforeLoad: ({ params }) => {
+    const to = legacyDestination('site', params.section)
+    if (to) throw redirect({ to, search: true, hash: true, replace: true })
+
     const validSections = SITE_SECTION_IDS as unknown as string[]
     if (!validSections.includes(params.section)) {
       throw redirect({

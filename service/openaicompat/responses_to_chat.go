@@ -119,11 +119,111 @@ func responsesInputToChatMessages(raw json.RawMessage) []dto.Message {
 		return []dto.Message{{Role: "user", Content: rawText(raw)}}
 	}
 	messages := make([]dto.Message, 0, len(items))
-	for _, item := range items {
-		msgs := responsesInputItemToChatMessages(item)
-		messages = append(messages, msgs...)
+	for i := 0; i < len(items); {
+		start := i
+		for i < len(items) && (items[i]["type"] == "function_call" || items[i]["type"] == "message" && items[i]["role"] == "assistant") {
+			i++
+		}
+		if start == i {
+			i++
+		} else if i-start > 1 && i < len(items) && items[i]["type"] == "function_call_output" {
+			// Examine a whole run once. If ambiguous, keep the original projection
+			// for every item, rather than folding a potentially unrelated suffix.
+			if msg, ok := responsesToolTurn(items[start:i], items[i:]); ok {
+				messages = append(messages, msg)
+				continue
+			}
+		}
+		for _, item := range items[start:i] {
+			messages = append(messages, responsesInputItemToChatMessages(item)...)
+		}
 	}
 	return messages
+}
+
+// Chat expects tool results immediately after the assistant message containing
+// all of their calls. Responses may emit its one text message before, between,
+// or after the calls. Fold only a complete, unambiguous group; result messages
+// are still converted in their original order by the ordinary item converter.
+func responsesToolTurn(group, tail []map[string]any) (dto.Message, bool) {
+	msg := dto.Message{Role: "assistant"}
+	calls := make([]dto.ToolCallRequest, 0, len(group))
+	pending := make(map[string]bool, len(group))
+	// Replayed inputs can omit status next to an explicitly completed
+	// item. An incomplete turn must still be uniformly marked incomplete.
+	incomplete := group[0]["status"] == "incomplete"
+	for _, item := range group {
+		switch status := item["status"]; status {
+		case nil, "", "completed", "incomplete":
+			if (status == "incomplete") != incomplete {
+				return dto.Message{}, false
+			}
+		default:
+			return dto.Message{}, false
+		}
+		if item["type"] == "message" {
+			text, ok := responsesAssistantText(item["content"])
+			if !ok || msg.Content != nil || item["refusal"] != nil || item["tool_calls"] != nil {
+				return dto.Message{}, false
+			}
+			msg.SetStringContent(text)
+			continue
+		}
+		id, _ := item["call_id"].(string)
+		name, _ := item["name"].(string)
+		args, ok := item["arguments"].(string)
+		if !ok || strings.TrimSpace(id) == "" || strings.TrimSpace(name) == "" || pending[id] {
+			return dto.Message{}, false
+		}
+		if (item["role"] != nil && item["role"] != "") || item["content"] != nil {
+			return dto.Message{}, false
+		}
+		pending[id] = true
+		calls = append(calls, dto.ToolCallRequest{
+			ID: id, Type: "function", Function: dto.FunctionRequest{Name: name, Arguments: args},
+		})
+	}
+	for _, result := range tail {
+		if result["type"] != "function_call_output" {
+			break
+		}
+		id, _ := result["call_id"].(string)
+		if !pending[id] || (result["role"] != nil && result["role"] != "" && result["role"] != "tool") {
+			return dto.Message{}, false
+		}
+		switch result["status"] {
+		case nil, "", "completed":
+		default:
+			return dto.Message{}, false
+		}
+		switch result["output"].(type) {
+		case string, []any:
+		default:
+			return dto.Message{}, false
+		}
+		delete(pending, id)
+	}
+	if len(calls) == 0 || len(pending) > 0 {
+		return dto.Message{}, false
+	}
+	msg.SetToolCalls(calls)
+	return msg, true
+}
+
+func responsesAssistantText(content any) (string, bool) {
+	if text, ok := content.(string); ok {
+		return text, true
+	}
+	parts, ok := content.([]any)
+	if !ok || len(parts) != 1 {
+		return "", false
+	}
+	part, ok := parts[0].(map[string]any)
+	if !ok || part["type"] != "output_text" {
+		return "", false
+	}
+	text, ok := part["text"].(string)
+	return text, ok
 }
 
 func responsesInputItemToChatMessages(item map[string]any) []dto.Message {

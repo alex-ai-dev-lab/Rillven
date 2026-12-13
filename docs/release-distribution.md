@@ -44,7 +44,19 @@ sha256sum --ignore-missing -c CHECKSUMS.txt && docker load -i "$IMAGE_ARCHIVE"
 它运行 Go 测试、竞态检查、vet/build、默认前端测试与类型检查、默认前端构建、
 MySQL 5.7/8.4、PostgreSQL 9.6/16 和两组实际浏览器检查。
 全部通过后，在两个原生架构 runner 构建镜像并验证镜像身份及数据库迁移。
-附件先上传草稿，重新下载并通过 SHA256 校验后才公开。
+本地附件先通过完整性检查，再上传草稿；下载复验后才公开。
+
+发布任务在仓库根运行 [离线验包器](../scripts/verify-release-assets.mjs)。
+它按工作流声明的源码、版本、镜像和运行编号核对 12 个非空附件与
+`CHECKSUMS.txt` 的一一对应、逐文件 SHA-256、两个平台的镜像描述和环境模板。
+草稿下载的清单必须与本次上传前固定的清单完全一致。已公开的同一标签只读复验：
+要求同一提交、产品版本和镜像名，允许保留原运行编号与原归档字节。
+状态或标签来源无法确认时停止，不移动标签，不修补已公开附件。
+
+以上检查针对完整发布目录，不改变终端用户仅下载单一架构的步骤；它不会解包
+验证镜像和 QA 内容，也不替代原生架构的容器测试。离线回归无需发布令牌：
+`node --test scripts/release-metadata.test.mjs scripts/verify-release-assets.test.mjs`。
+Linux 上的流程测试另需 Bash 和 jq，发布命令只调用本地替身。
 
 | 触发方式 | 发布结果 |
 | --- | --- |

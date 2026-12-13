@@ -1,11 +1,11 @@
 package model
 
 import (
+	"context"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-
 	"gorm.io/gorm"
 )
 
@@ -45,24 +45,13 @@ type Model struct {
 }
 
 func (mi *Model) Insert() error {
-	now := common.GetTimestamp()
-	mi.CreatedTime = now
-	mi.UpdatedTime = now
-
-	// 保存原始值（因为 Create 后可能被 GORM 的 default 标签覆盖为 1）
-	originalStatus := mi.Status
-	originalSyncOfficial := mi.SyncOfficial
-
-	// 先创建记录（GORM 会对零值字段应用默认值）
-	if err := DB.Create(mi).Error; err != nil {
-		return err
+	original := *mi
+	original.Id = 0
+	saved, _, err := (ModelChange{Edit: func(row *Model) error { *row = original; return nil }}).Save(context.Background())
+	if err == nil {
+		*mi = saved
 	}
-
-	// 使用保存的原始值进行更新，确保零值能正确保存
-	return DB.Model(&Model{}).Where("id = ?", mi.Id).Updates(map[string]interface{}{
-		"status":        originalStatus,
-		"sync_official": originalSyncOfficial,
-	}).Error
+	return err
 }
 
 func IsModelNameDuplicated(id int, name string) (bool, error) {
@@ -75,11 +64,9 @@ func IsModelNameDuplicated(id int, name string) (bool, error) {
 }
 
 func (mi *Model) Update() error {
-	mi.UpdatedTime = common.GetTimestamp()
-	// 使用 Select 强制更新所有字段，包括零值
-	return DB.Model(&Model{}).Where("id = ?", mi.Id).
-		Select("model_name", "description", "icon", "tags", "vendor_id", "endpoints", "status", "sync_official", "name_rule", "updated_time").
-		Updates(mi).Error
+	original := *mi
+	_, _, err := (ModelChange{ID: mi.Id, Edit: func(row *Model) error { *row = original; return nil }}).Save(context.Background())
+	return err
 }
 
 func (mi *Model) Delete() error {
@@ -193,11 +180,15 @@ func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (m
 }
 
 func SearchModels(keyword string, vendor string, offset int, limit int) ([]*Model, int64, error) {
+	return SearchModelsWithOptions(keyword, vendor, offset, limit, ModelListOptions{})
+}
+
+func SearchModelsWithOptions(keyword string, vendor string, offset int, limit int, options ModelListOptions) ([]*Model, int64, error) {
 	var models []*Model
 	db := DB.Model(&Model{})
 	if keyword != "" {
 		like := "%" + keyword + "%"
-		db = db.Where("model_name LIKE ? OR description LIKE ? OR tags LIKE ?", like, like, like)
+		db = db.Where("(models.model_name LIKE ? OR models.description LIKE ? OR models.tags LIKE ?)", like, like, like)
 	}
 	if vendor != "" {
 		if vid, err := strconv.Atoi(vendor); err == nil {
@@ -206,11 +197,12 @@ func SearchModels(keyword string, vendor string, offset int, limit int) ([]*Mode
 			db = db.Joins("JOIN vendors ON vendors.id = models.vendor_id").Where("vendors.name LIKE ?", "%"+vendor+"%")
 		}
 	}
+	db = options.filter(db)
 	var total int64
 	if err := db.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	if err := db.Order("models.id DESC").Offset(offset).Limit(limit).Find(&models).Error; err != nil {
+	if err := options.order(db).Offset(offset).Limit(limit).Find(&models).Error; err != nil {
 		return nil, 0, err
 	}
 	return models, total, nil

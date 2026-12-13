@@ -24,6 +24,9 @@ export const Route = createFileRoute(
 )({
   beforeLoad: () => {
     throw redirect({
+      replace: true,
+      search: true,
+      hash: true,
       to: '/system-settings/content/$section',
       params: { section: CONTENT_DEFAULT_SECTION },
     })

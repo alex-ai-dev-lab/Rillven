@@ -8,8 +8,11 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service/openaicompat"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 )
@@ -17,12 +20,13 @@ import (
 const emitterContextKey = "responses_protocol_bridge_emitter"
 
 type toolState struct {
-	Index     int
-	ItemID    string
-	CallID    string
-	Name      string
-	Arguments strings.Builder
-	Started   bool
+	OutputIndex  int
+	pendingBytes int
+	ItemID       string
+	CallID       string
+	Name         string
+	Arguments    strings.Builder
+	Started      bool
 }
 
 type ResponsesStreamEmitter struct {
@@ -41,6 +45,15 @@ type ResponsesStreamEmitter struct {
 	FinishReason   string
 	Completed      bool
 	ToolMapping    openaicompat.ResponsesBridgeToolMapping
+
+	// Chat tool indexes can be sparse. Responses indexes are dense, assigned once
+	// on publication. A nil entry represents the single assistant text message.
+	outputs      []*toolState
+	messageIndex int
+	callIDs      map[string]bool
+	pendingBytes int
+	pendingLimit int
+	toolErr      error
 }
 
 func getEmitter(c *gin.Context, info *relaycommon.RelayInfo, chunk *dto.ChatCompletionsStreamResponse) *ResponsesStreamEmitter {
@@ -69,7 +82,9 @@ func getEmitter(c *gin.Context, info *relaycommon.RelayInfo, chunk *dto.ChatComp
 		responseID = "resp_" + strings.TrimPrefix(responseID, "chatcmpl-")
 	}
 	if model == "" && info != nil {
-		model = info.UpstreamModelName
+		if info.ChannelMeta != nil {
+			model = info.UpstreamModelName
+		}
 		if model == "" {
 			model = info.OriginModelName
 		}
@@ -98,6 +113,9 @@ func EmitChatChunk(c *gin.Context, info *relaycommon.RelayInfo, chunk *dto.ChatC
 	if emitter.Completed {
 		return nil
 	}
+	if emitter.toolErr != nil {
+		return emitter.toolErr
+	}
 	if err := emitter.start(c); err != nil {
 		return err
 	}
@@ -116,48 +134,15 @@ func EmitChatChunk(c *gin.Context, info *relaycommon.RelayInfo, chunk *dto.ChatC
 			}
 			emitter.Text.WriteString(text)
 			if err := emitter.send(c, "response.output_text.delta", map[string]any{
-				"item_id": emitter.MessageID, "output_index": 0, "content_index": 0, "delta": text,
+				"item_id": emitter.MessageID, "output_index": emitter.messageIndex, "content_index": 0, "delta": text,
 			}); err != nil {
 				return err
 			}
 		}
 		for _, tool := range choice.Delta.ToolCalls {
-			index := 0
-			if tool.Index != nil {
-				index = *tool.Index
-			}
-			state := emitter.Tools[index]
-			if state == nil {
-				state = &toolState{Index: index}
-				emitter.Tools[index] = state
-				emitter.ToolOrder = append(emitter.ToolOrder, index)
-			}
-			if tool.ID != "" {
-				state.CallID = tool.ID
-			}
-			if tool.Function.Name != "" {
-				state.Name = tool.Function.Name
-			}
-			if !state.Started {
-				if state.CallID == "" {
-					state.CallID = fmt.Sprintf("call_%d", index)
-				}
-				state.ItemID = "fc_" + state.CallID
-				state.Started = true
-				if err := emitter.send(c, "response.output_item.added", map[string]any{
-					"output_index": emitter.toolOutputIndex(index),
-					"item":         emitter.toolItem(state, "in_progress"),
-				}); err != nil {
-					return err
-				}
-			}
-			if tool.Function.Arguments != "" {
-				state.Arguments.WriteString(tool.Function.Arguments)
-				if err := emitter.send(c, "response.function_call_arguments.delta", map[string]any{
-					"item_id": state.ItemID, "output_index": emitter.toolOutputIndex(index), "delta": tool.Function.Arguments,
-				}); err != nil {
-					return err
-				}
+			if err := emitter.emitTool(c, info, tool); err != nil {
+				emitter.toolErr = err
+				return err
 			}
 		}
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
@@ -167,10 +152,163 @@ func EmitChatChunk(c *gin.Context, info *relaycommon.RelayInfo, chunk *dto.ChatC
 	return nil
 }
 
+func (e *ResponsesStreamEmitter) emitTool(c *gin.Context, info *relaycommon.RelayInfo, tool dto.ToolCallResponse) error {
+	index := 0
+	if tool.Index != nil {
+		index = *tool.Index
+	}
+	state := e.Tools[index]
+	if state == nil {
+		state = &toolState{}
+		e.Tools[index] = state
+		e.ToolOrder = append(e.ToolOrder, index)
+	}
+	if tool.ID != "" {
+		if strings.TrimSpace(tool.ID) == "" || state.CallID != "" && state.CallID != tool.ID {
+			return fmt.Errorf("invalid or conflicting chat tool call ID")
+		}
+		state.CallID = tool.ID
+	}
+	if tool.Function.Name != "" {
+		if strings.TrimSpace(tool.Function.Name) == "" || state.Name != "" && state.Name != tool.Function.Name {
+			return fmt.Errorf("invalid or conflicting chat tool name")
+		}
+		state.Name = tool.Function.Name
+	}
+	delta := tool.Function.Arguments
+	if !state.Started {
+		// Some providers send arguments first. Charge only unresolved tools to
+		// a shared per-attempt budget, including a reserve for empty fragments.
+		e.pendingBytes -= state.pendingBytes
+		state.pendingBytes = 0
+		if state.CallID == "" || state.Name == "" {
+			if e.pendingLimit == 0 {
+				e.pendingLimit = operation_setting.GetConversationRecoverySetting().MaxBufferBytes
+				if info != nil && info.Conversation != nil {
+					e.pendingLimit, _ = info.Conversation.BufferLimits()
+				}
+			}
+			const pendingToolOverhead = 128
+			state.pendingBytes = pendingToolOverhead + len(state.CallID) + len(state.Name) + state.Arguments.Len() + len(delta)
+			if state.pendingBytes > e.pendingLimit-e.pendingBytes {
+				return types.NewResponseBufferUnavailable()
+			}
+			e.pendingBytes += state.pendingBytes
+			state.Arguments.WriteString(delta)
+			return nil
+		}
+		if e.callIDs[state.CallID] {
+			return fmt.Errorf("duplicate chat tool call ID")
+		}
+		if e.callIDs == nil {
+			e.callIDs = make(map[string]bool)
+		}
+		e.callIDs[state.CallID] = true
+	}
+	state.Arguments.WriteString(delta)
+	return e.publishTool(c, state, delta)
+}
+
+func (e *ResponsesStreamEmitter) publishTool(c *gin.Context, state *toolState, delta string) error {
+	if !state.Started {
+		state.ItemID = "fc_" + state.CallID
+		state.OutputIndex = len(e.outputs)
+		e.outputs = append(e.outputs, state)
+		state.Started = true
+		if err := e.send(c, "response.output_item.added", map[string]any{
+			"output_index": state.OutputIndex, "item": e.toolItem(state, "in_progress"),
+		}); err != nil {
+			return err
+		}
+		// Deliver the pending prefix and the current fragment exactly once.
+		delta = state.Arguments.String()
+	}
+	if delta == "" {
+		return nil
+	}
+	return e.send(c, "response.function_call_arguments.delta", map[string]any{
+		"item_id": state.ItemID, "output_index": state.OutputIndex, "delta": delta,
+	})
+}
+
+// Only a credible terminal may synthesize IDs missing from a provider.
+// Check every remaining identity before publishing any of these tools.
+func (e *ResponsesStreamEmitter) flushPendingTools(c *gin.Context) error {
+	if e.pendingBytes == 0 {
+		return nil
+	}
+	for _, index := range e.ToolOrder {
+		state := e.Tools[index]
+		if state.Started {
+			continue
+		}
+		if state.Name == "" {
+			return fmt.Errorf("missing chat tool name")
+		}
+		state.CallID = fmt.Sprintf("call_%d", index)
+		if e.callIDs[state.CallID] {
+			return fmt.Errorf("duplicate chat tool call ID")
+		}
+	}
+	for _, index := range e.ToolOrder {
+		state := e.Tools[index]
+		if !state.Started {
+			if err := e.publishTool(c, state, ""); err != nil {
+				return err
+			}
+			e.pendingBytes -= state.pendingBytes
+			state.pendingBytes = 0
+		}
+	}
+	return nil
+}
+
+// Do not manufacture a successful Responses terminal from an interrupted
+// Chat stream. Other adapters and synthetic JSON have their own framing.
+func chatStreamEnded(info *relaycommon.RelayInfo, finish string) bool {
+	if info == nil || !info.IsStream || info.StreamStatus == nil ||
+		info.RelayMode != relayconstant.RelayModeChatCompletions || info.RelayFormat != types.RelayFormatOpenAIResponses {
+		return true
+	}
+	switch info.GetFinalRequestRelayFormat() {
+	case types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses:
+	default:
+		return true
+	}
+	out := info.StreamStatus.Outcome()
+	// The scanner may have read [DONE] before a handler rejected a frame.
+	if out.SemanticEnd == relaycommon.StreamSemanticFailed || out.Code == relaycommon.StreamAttemptFailed {
+		return false
+	}
+	switch out.TransportEnd {
+	case relaycommon.StreamEndReasonDone:
+		return true
+	case relaycommon.StreamEndReasonEOF:
+		return strings.TrimSpace(finish) != ""
+	case relaycommon.StreamEndReasonNone:
+		return out.RawFrameCount == 0
+	default:
+		return false
+	}
+}
+
 func CompleteChatStream(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, finishReason string) error {
 	emitter := getEmitter(c, info, nil)
 	if emitter.Completed {
 		return nil
+	}
+	if finishReason == "" {
+		finishReason = emitter.FinishReason
+	}
+	if !chatStreamEnded(info, finishReason) {
+		return fmt.Errorf("chat stream ended without a valid terminal")
+	}
+	return emitter.complete(c, usage, finishReason)
+}
+
+func (emitter *ResponsesStreamEmitter) complete(c *gin.Context, usage *dto.Usage, finishReason string) error {
+	if emitter.Completed || emitter.toolErr != nil {
+		return emitter.toolErr
 	}
 	if usage != nil {
 		copyUsage := *usage
@@ -194,32 +332,32 @@ func CompleteChatStream(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.
 	if err := emitter.start(c); err != nil {
 		return err
 	}
-	if emitter.MessageStarted {
-		text := emitter.Text.String()
-		if err := emitter.send(c, "response.output_text.done", map[string]any{"item_id": emitter.MessageID, "output_index": 0, "content_index": 0, "text": text}); err != nil {
-			return err
+	if err := emitter.flushPendingTools(c); err != nil {
+		emitter.toolErr = err
+		return err
+	}
+	for index, state := range emitter.outputs {
+		var item map[string]any
+		if state == nil {
+			text := emitter.Text.String()
+			if err := emitter.send(c, "response.output_text.done", map[string]any{"item_id": emitter.MessageID, "output_index": index, "content_index": 0, "text": text}); err != nil {
+				return err
+			}
+			if err := emitter.send(c, "response.content_part.done", map[string]any{"item_id": emitter.MessageID, "output_index": index, "content_index": 0, "part": map[string]any{"type": "output_text", "text": text, "annotations": []any{}}}); err != nil {
+				return err
+			}
+			item = emitter.messageItem(status)
+		} else {
+			if err := emitter.send(c, "response.function_call_arguments.done", map[string]any{"item_id": state.ItemID, "output_index": index, "arguments": state.Arguments.String()}); err != nil {
+				return err
+			}
+			item = emitter.toolItem(state, status)
 		}
-		if err := emitter.send(c, "response.content_part.done", map[string]any{"item_id": emitter.MessageID, "output_index": 0, "content_index": 0, "part": map[string]any{"type": "output_text", "text": text, "annotations": []any{}}}); err != nil {
-			return err
-		}
-		if err := emitter.send(c, "response.output_item.done", map[string]any{"output_index": 0, "item": emitter.messageItem(status)}); err != nil {
+		if err := emitter.send(c, "response.output_item.done", map[string]any{"output_index": index, "item": item}); err != nil {
 			return err
 		}
 	}
-	for _, index := range emitter.ToolOrder {
-		state := emitter.Tools[index]
-		if state == nil || !state.Started {
-			continue
-		}
-		arguments := state.Arguments.String()
-		if err := emitter.send(c, "response.function_call_arguments.done", map[string]any{"item_id": state.ItemID, "output_index": emitter.toolOutputIndex(index), "arguments": arguments}); err != nil {
-			return err
-		}
-		if err := emitter.send(c, "response.output_item.done", map[string]any{"output_index": emitter.toolOutputIndex(index), "item": emitter.toolItem(state, status)}); err != nil {
-			return err
-		}
-	}
-	response, err := emitter.responseObject()
+	response, err := emitter.responseObject(status)
 	if err != nil {
 		return err
 	}
@@ -267,7 +405,7 @@ func EmitChatResponseAsStream(c *gin.Context, info *relaycommon.RelayInfo, respo
 	if len(response.Choices) > 0 {
 		finishReason = response.Choices[0].FinishReason
 	}
-	return CompleteChatStream(c, info, &response.Usage, finishReason)
+	return getEmitter(c, info, chunk).complete(c, &response.Usage, finishReason)
 }
 
 func (e *ResponsesStreamEmitter) start(c *gin.Context) error {
@@ -275,7 +413,7 @@ func (e *ResponsesStreamEmitter) start(c *gin.Context) error {
 		return nil
 	}
 	helper.SetEventStreamHeaders(c)
-	response, err := e.responseObject()
+	response, err := e.responseObject("in_progress")
 	if err != nil {
 		return err
 	}
@@ -296,18 +434,28 @@ func (e *ResponsesStreamEmitter) ensureMessage(c *gin.Context) error {
 		return nil
 	}
 	e.MessageStarted = true
-	if err := e.send(c, "response.output_item.added", map[string]any{"output_index": 0, "item": e.messageItem("in_progress")}); err != nil {
+	e.messageIndex = len(e.outputs)
+	e.outputs = append(e.outputs, nil)
+	if err := e.send(c, "response.output_item.added", map[string]any{"output_index": e.messageIndex, "item": e.messageItem("in_progress")}); err != nil {
 		return err
 	}
-	return e.send(c, "response.content_part.added", map[string]any{"item_id": e.MessageID, "output_index": 0, "content_index": 0, "part": map[string]any{"type": "output_text", "text": "", "annotations": []any{}}})
+	return e.send(c, "response.content_part.added", map[string]any{"item_id": e.MessageID, "output_index": e.messageIndex, "content_index": 0, "part": map[string]any{"type": "output_text", "text": "", "annotations": []any{}}})
 }
 
 func (e *ResponsesStreamEmitter) messageItem(status string) map[string]any {
-	return map[string]any{"type": "message", "id": e.MessageID, "status": status, "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": e.Text.String(), "annotations": []any{}}}}
+	content := []any{}
+	if status != "in_progress" {
+		content = append(content, map[string]any{"type": "output_text", "text": e.Text.String(), "annotations": []any{}})
+	}
+	return map[string]any{"type": "message", "id": e.MessageID, "status": status, "role": "assistant", "content": content}
 }
 
 func (e *ResponsesStreamEmitter) toolItem(state *toolState, status string) map[string]any {
-	item := map[string]any{"type": "function_call", "id": state.ItemID, "status": status, "call_id": state.CallID, "name": state.Name, "arguments": state.Arguments.String()}
+	arguments := ""
+	if status != "in_progress" {
+		arguments = state.Arguments.String()
+	}
+	item := map[string]any{"type": "function_call", "id": state.ItemID, "status": status, "call_id": state.CallID, "name": state.Name, "arguments": arguments}
 	if original, ok := e.ToolMapping.NamespaceTools[state.Name]; ok {
 		item["name"] = original.Name
 		item["namespace"] = original.Namespace
@@ -315,44 +463,36 @@ func (e *ResponsesStreamEmitter) toolItem(state *toolState, status string) map[s
 	return item
 }
 
-func (e *ResponsesStreamEmitter) toolOutputIndex(toolIndex int) int {
-	base := 0
-	if e.MessageStarted {
-		base = 1
-	}
-	for order, index := range e.ToolOrder {
-		if index == toolIndex {
-			return base + order
-		}
-	}
-	return base + toolIndex
-}
-
-func (e *ResponsesStreamEmitter) responseObject() (*dto.OpenAIResponsesResponse, error) {
-	message := dto.Message{Role: "assistant"}
-	message.SetStringContent(e.Text.String())
-	toolCalls := make([]dto.ToolCallResponse, 0, len(e.ToolOrder))
-	for _, index := range e.ToolOrder {
-		state := e.Tools[index]
-		if state == nil {
-			continue
-		}
-		toolCalls = append(toolCalls, dto.ToolCallResponse{ID: state.CallID, Type: "function", Function: dto.FunctionResponse{Name: state.Name, Arguments: state.Arguments.String()}})
-	}
-	if len(toolCalls) > 0 {
-		message.SetToolCalls(toolCalls)
-	}
-	finishReason := e.FinishReason
-	if finishReason == "" {
-		finishReason = constant.FinishReasonStop
-	}
-	chat := &dto.OpenAITextResponse{Id: e.ResponseID, Object: "chat.completion", Created: e.CreatedAt, Model: e.Model, Choices: []dto.OpenAITextResponseChoice{{Index: 0, Message: message, FinishReason: finishReason}}}
+func (e *ResponsesStreamEmitter) responseObject(status string) (*dto.OpenAIResponsesResponse, error) {
+	// Use the shared envelope/usage conversion, but preserve the actual stream
+	// identities and publication order rather than regenerating one Chat choice.
+	chat := &dto.OpenAITextResponse{Id: e.ResponseID, Created: e.CreatedAt, Model: e.Model}
 	if e.Usage != nil {
 		chat.Usage = *e.Usage
 	}
 	response, err := openaicompat.ChatResponseToResponses(chat)
 	if err != nil {
 		return nil, err
+	}
+	if len(e.outputs) > 0 {
+		response.Output = make([]dto.ResponsesOutput, 0, len(e.outputs))
+	}
+	for _, state := range e.outputs {
+		if state == nil {
+			response.Output = append(response.Output, dto.ResponsesOutput{
+				Type: "message", ID: e.MessageID, Role: "assistant", Status: status,
+				Content: []dto.ResponsesOutputContent{{Type: "output_text", Text: e.Text.String()}},
+			})
+			continue
+		}
+		arguments, err := common.Marshal(state.Arguments.String())
+		if err != nil {
+			return nil, err
+		}
+		response.Output = append(response.Output, dto.ResponsesOutput{
+			Type: "function_call", ID: state.ItemID, CallId: state.CallID,
+			Name: state.Name, Status: status, Arguments: arguments,
+		})
 	}
 	openaicompat.RestoreResponsesBridgeOutput(response, e.ToolMapping)
 	return response, nil

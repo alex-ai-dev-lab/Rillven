@@ -548,6 +548,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			var channelErr *types.NewAPIError
 			if !sameChannelCandidate {
 				service.SleepBeforeRouterRetry(c, relayInfo.RetryIndex)
+				// 退避也可能因请求结束而返回。沿用循环入口的处理，不再选择或记录下一个渠道。
+				if err := c.Request.Context().Err(); err != nil {
+					newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponse, 499, types.ErrOptionWithSkipRetry())
+					return
+				}
 				service.ApplyRouterCooldownFilter(relayInfo, retryParam)
 				channel, channelErr = relaySelectChannel(c, relayInfo, retryParam)
 			}

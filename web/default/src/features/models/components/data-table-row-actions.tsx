@@ -74,6 +74,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
               variant='ghost'
               size='icon-sm'
               onClick={handleEdit}
+              data-model-edit={model.id}
               aria-label={t('Edit')}
             />
           }

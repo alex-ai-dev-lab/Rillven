@@ -22,11 +22,15 @@ import {
   MODELS_DEFAULT_SECTION,
   MODELS_SECTION_IDS,
 } from '@/features/system-settings/models/section-registry.tsx'
+import { legacyDestination } from '@/features/system-settings/settings-links'
 
 export const Route = createFileRoute(
   '/_authenticated/system-settings/models/$section'
 )({
   beforeLoad: ({ params }) => {
+    const to = legacyDestination('models', params.section)
+    if (to) throw redirect({ to, search: true, hash: true, replace: true })
+
     const validSections = MODELS_SECTION_IDS as unknown as string[]
     if (!validSections.includes(params.section)) {
       throw redirect({

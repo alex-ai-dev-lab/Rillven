@@ -237,7 +237,7 @@ export function buildRootSidebarGroups(t: TFunction): NavGroup[] {
     {
       id: 'settings',
       title: t('Platform settings'),
-      url: '/system-settings/site',
+      url: '/system-settings',
       activeUrls: ['/system-settings'],
       icon: Settings,
       permissions: [permission('admin', 'setting')],

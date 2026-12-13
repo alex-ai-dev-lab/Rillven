@@ -56,10 +56,14 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
       <FormField
         control={form.control}
         name='username'
-        render={({ field }) => (
+        render={({ field, fieldState }) => (
           <FormItem>
             <FormLabel>{t('Administrator username')}</FormLabel>
-            <FormControl>
+            <FormControl
+              aria-describedby={
+                fieldState.error ? 'setup-error-username' : undefined
+              }
+            >
               <Input
                 {...field}
                 placeholder={t('Choose a username')}
@@ -70,7 +74,7 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
                 }}
               />
             </FormControl>
-            <FormMessage />
+            <FormMessage id='setup-error-username' />
           </FormItem>
         )}
       />
@@ -78,10 +82,14 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
       <FormField
         control={form.control}
         name='password'
-        render={({ field }) => (
+        render={({ field, fieldState }) => (
           <FormItem>
             <FormLabel>{t('Password')}</FormLabel>
-            <FormControl>
+            <FormControl
+              aria-describedby={
+                fieldState.error ? 'setup-error-password' : undefined
+              }
+            >
               <PasswordInput
                 {...field}
                 placeholder={t('Set a secure password (min. 8 characters)')}
@@ -92,7 +100,7 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
                 }}
               />
             </FormControl>
-            <FormMessage />
+            <FormMessage id='setup-error-password' />
           </FormItem>
         )}
       />
@@ -100,10 +108,14 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
       <FormField
         control={form.control}
         name='confirmPassword'
-        render={({ field }) => (
+        render={({ field, fieldState }) => (
           <FormItem className='sm:col-span-2'>
             <FormLabel>{t('Confirm password')}</FormLabel>
-            <FormControl>
+            <FormControl
+              aria-describedby={
+                fieldState.error ? 'setup-error-confirmPassword' : undefined
+              }
+            >
               <PasswordInput
                 {...field}
                 placeholder={t('Repeat the administrator password')}
@@ -114,7 +126,7 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
                 }}
               />
             </FormControl>
-            <FormMessage />
+            <FormMessage id='setup-error-confirmPassword' />
           </FormItem>
         )}
       />

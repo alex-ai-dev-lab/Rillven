@@ -53,7 +53,7 @@ const USAGE_MODE_OPTIONS: Array<{
     value: 'self',
     titleKey: 'Personal use',
     descriptionKey:
-      'Best for single-tenant deployments. Pricing and billing options stay hidden.',
+      'Unpriced models may be billed at the default multiplier. Super Admins can still set prices.',
     icon: Home,
   },
   {
@@ -72,11 +72,16 @@ export function UsageModeStep({ form }: UsageModeStepProps) {
     <FormField
       control={form.control}
       name='usageMode'
-      render={({ field }) => (
+      render={({ field, fieldState }) => (
         <FormItem>
-          <FormLabel>{t('How will you use the platform?')}</FormLabel>
-          <FormControl>
+          <FormLabel id='setup-mode-question'>
+            {t('How will you use the platform?')}
+          </FormLabel>
+          <FormControl
+            aria-describedby={fieldState.error ? 'setup-mode-error' : undefined}
+          >
             <RadioGroup
+              aria-labelledby='setup-mode-question'
               value={field.value}
               onValueChange={(value) => {
                 form.clearErrors('usageMode')
@@ -94,32 +99,37 @@ export function UsageModeStep({ form }: UsageModeStepProps) {
                         'hover:border-primary/40 focus-within:border-primary/50 has-data-[checked]:border-primary has-data-[checked]:ring-primary/20 group bg-card border-muted flex cursor-pointer flex-col gap-3 rounded-xl border p-4 font-normal transition-all has-data-[checked]:ring-2'
                       )}
                     >
-                      <div className='flex items-center gap-3'>
+                      <span className='flex min-w-0 items-center gap-3'>
                         <RadioGroupItem
+                          aria-labelledby={`setup-mode-title-${value}`}
+                          aria-describedby={`setup-mode-info-${value}`}
                           id={`usage-mode-${value}`}
                           value={value}
                           className='mt-1'
                         />
-                        <div>
-                          <Label
-                            htmlFor={`usage-mode-${value}`}
+                        <span className='min-w-0 wrap-anywhere'>
+                          <span
+                            id={`setup-mode-title-${value}`}
                             className='text-base leading-none font-semibold'
                           >
                             {t(titleKey)}
-                          </Label>
-                          <p className='text-muted-foreground mt-2 text-sm'>
+                          </span>
+                          <span
+                            id={`setup-mode-info-${value}`}
+                            className='text-muted-foreground mt-2 block text-sm'
+                          >
                             {t(descriptionKey)}
-                          </p>
-                        </div>
+                          </span>
+                        </span>
                         <Icon className='text-muted-foreground/70 group-hover:text-primary group-focus-within:text-primary group-has-data-[checked]:text-primary ml-auto size-5 shrink-0 transition' />
-                      </div>
+                      </span>
                     </Label>
                   )
                 }
               )}
             </RadioGroup>
           </FormControl>
-          <FormMessage />
+          <FormMessage id='setup-mode-error' />
         </FormItem>
       )}
     />

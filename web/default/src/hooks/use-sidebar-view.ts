@@ -20,12 +20,14 @@ import { useMemo } from 'react'
 import { useLocation } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { useStatus } from '@/hooks/use-status'
+import { SYSTEM_SETTINGS_VIEW } from '@/components/layout/config/system-settings.config'
 import {
   projectTaskGroups,
   resolveTaskSectionOrder,
 } from '@/components/layout/lib/sidebar-navigation'
 import { resolveSidebarView } from '@/components/layout/lib/sidebar-view-registry'
 import type { NavGroup, ResolvedSidebarView } from '@/components/layout/types'
+import { readPreference } from '@/features/system-settings/settings-layout'
 import { useSidebarConfig } from './use-sidebar-config'
 import { useSidebarData } from './use-sidebar-data'
 
@@ -54,7 +56,12 @@ const ROOT_VIEW_KEY = '__root'
 export function useSidebarView(): ResolvedSidebarView {
   const { t } = useTranslation()
   const pathname = useLocation({ select: (l) => l.pathname })
-  const { status } = useStatus()
+  const { status, isPlaceholderData, loading, error, refetch } = useStatus()
+  const reliable = !!status && !isPlaceholderData
+  const preference = useMemo(
+    () => (reliable ? readPreference(status) : null),
+    [reliable, status]
+  )
   const rootSidebarData = useSidebarData()
   const configFilteredRoot = useSidebarConfig(rootSidebarData.navGroups)
 
@@ -72,19 +79,35 @@ export function useSidebarView(): ResolvedSidebarView {
   }, [configFilteredRoot, status, t])
 
   const view = resolveSidebarView(pathname)
-  const contextualGroups = useSidebarConfig(view?.getNavGroups(t) ?? [])
 
-  if (view) {
-    return {
-      key: view.id,
-      view,
-      navGroups: contextualGroups,
-    }
-  }
-
+  const settingsData = useMemo(
+    () => (reliable ? SYSTEM_SETTINGS_VIEW.getNavGroups(t, preference) : []),
+    [t, reliable, preference]
+  )
+  const settingsGroups = useSidebarConfig(settingsData)
+  const rootGroups = reliable
+    ? rootNavGroups
+    : rootNavGroups
+        .map((g) => ({
+          ...g,
+          items: g.items.filter((i) => i.url !== '/system-settings'),
+        }))
+        .filter((g) => g.items.length > 0)
   return {
-    key: ROOT_VIEW_KEY,
-    view: null,
-    navGroups: rootNavGroups,
+    key: view?.id ?? ROOT_VIEW_KEY,
+    view,
+    navGroups: view ? settingsGroups : rootGroups,
+    rootGroups,
+    settingsGroups,
+    settingsState: reliable
+      ? preference === null
+        ? 'error'
+        : 'ready'
+      : error || (!loading && !isPlaceholderData)
+        ? 'error'
+        : 'waiting',
+    retrySettings: () => {
+      void refetch()
+    },
   }
 }

@@ -29,6 +29,7 @@ type BaseNavItem = {
   taskSection?: string
   permissions?: { section: string; module: string }[]
   title: string
+  keywords?: readonly string[]
   badge?: string
   icon?: React.ElementType
   activeUrls?: (LinkProps['to'] | (string & {}))[]
@@ -126,7 +127,7 @@ export type SidebarView = {
   /** Back-navigation descriptor; required for nested views */
   parent: SidebarViewParent
   /** Nav group builder, called per render with the active translator */
-  getNavGroups: (t: TFunction) => NavGroup[]
+  getNavGroups: (t: TFunction, preference?: unknown) => NavGroup[]
 }
 
 /**
@@ -139,5 +140,9 @@ export type ResolvedSidebarView = {
   /** Animation/identity key — falls back to a sentinel for the root view */
   key: string
   view: SidebarView | null
+  rootGroups: NavGroup[]
+  settingsGroups: NavGroup[]
+  settingsState: 'ready' | 'waiting' | 'error'
+  retrySettings: () => void
   navGroups: NavGroup[]
 }

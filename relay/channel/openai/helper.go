@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -30,11 +31,26 @@ func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string
 	case types.RelayFormatGemini:
 		return handleGeminiFormat(c, data, info)
 	case types.RelayFormatOpenAIResponses:
-		var streamResponse dto.ChatCompletionsStreamResponse
-		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
+		// The Chat DTO drops provider error envelopes. Reject them before
+		// conversion so a later [DONE] cannot turn a failure into success.
+		var frame struct {
+			dto.ChatCompletionsStreamResponse
+			Error    *common.RawMessage `json:"error"`
+			Type     *common.RawMessage `json:"type"`
+			Response *common.RawMessage `json:"response"`
+		}
+		if err := common.UnmarshalJsonStr(data, &frame); err != nil {
 			return err
 		}
-		return responsebridge.EmitChatChunk(c, info, &streamResponse)
+		if frame.Error != nil || (frame.Type != nil || frame.Response != nil) && relaycommon.ClassifyStreamPayload(data).Failed {
+			return errors.New("upstream chat stream reported an error")
+		}
+		for _, choice := range frame.Choices {
+			if choice.FinishReason != nil && strings.EqualFold(strings.TrimSpace(*choice.FinishReason), "error") {
+				return errors.New("upstream chat stream reported an error")
+			}
+		}
+		return responsebridge.EmitChatChunk(c, info, &frame.ChatCompletionsStreamResponse)
 	}
 	return nil
 }

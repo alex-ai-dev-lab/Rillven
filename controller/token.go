@@ -286,7 +286,7 @@ func DeleteToken(c *gin.Context) {
 func UpdateToken(c *gin.Context) {
 	userId := c.GetInt("id")
 	statusOnly := c.Query("status_only")
-	token := model.Token{}
+	token := model.TokenUpdate{}
 	err := c.ShouldBindJSON(&token)
 	if err != nil {
 		common.ApiError(c, err)
@@ -296,9 +296,11 @@ func UpdateToken(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgTokenNameTooLong)
 		return
 	}
-	if token.RPMLimit < 0 || token.TPMLimit < 0 || token.ConcurrencyLimit < 0 {
-		common.ApiError(c, fmt.Errorf("令牌 RPM/TPM/并发限制不能为负数"))
-		return
+	for _, limit := range []*int{token.RPMLimit, token.TPMLimit, token.ConcurrencyLimit} {
+		if limit != nil && *limit < 0 {
+			common.ApiError(c, fmt.Errorf("令牌 RPM/TPM/并发限制不能为负数"))
+			return
+		}
 	}
 	if !token.UnlimitedQuota {
 		if token.RemainQuota < 0 {
@@ -326,24 +328,7 @@ func UpdateToken(c *gin.Context) {
 			return
 		}
 	}
-	if statusOnly != "" {
-		cleanToken.Status = token.Status
-	} else {
-		// If you add more fields, please also update token.Update()
-		cleanToken.Name = token.Name
-		cleanToken.ExpiredTime = token.ExpiredTime
-		cleanToken.RemainQuota = token.RemainQuota
-		cleanToken.UnlimitedQuota = token.UnlimitedQuota
-		cleanToken.ModelLimitsEnabled = token.ModelLimitsEnabled
-		cleanToken.ModelLimits = token.ModelLimits
-		cleanToken.AllowIps = token.AllowIps
-		cleanToken.Group = token.Group
-		cleanToken.CrossGroupRetry = token.CrossGroupRetry
-		cleanToken.RPMLimit = token.RPMLimit
-		cleanToken.TPMLimit = token.TPMLimit
-		cleanToken.ConcurrencyLimit = token.ConcurrencyLimit
-	}
-	err = cleanToken.Update()
+	updated, err := cleanToken.UpdateForOwner(&token, statusOnly != "")
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -351,7 +336,7 @@ func UpdateToken(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    buildMaskedTokenResponse(cleanToken),
+		"data":    buildMaskedTokenResponse(updated),
 	})
 }
 

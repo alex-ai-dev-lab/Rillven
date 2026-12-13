@@ -22,6 +22,9 @@ import { AUTH_DEFAULT_SECTION } from '@/features/system-settings/auth/section-re
 export const Route = createFileRoute('/_authenticated/system-settings/auth/')({
   beforeLoad: () => {
     throw redirect({
+      replace: true,
+      search: true,
+      hash: true,
       to: '/system-settings/auth/$section',
       params: { section: AUTH_DEFAULT_SECTION },
     })

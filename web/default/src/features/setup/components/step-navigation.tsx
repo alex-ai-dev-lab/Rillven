@@ -27,6 +27,8 @@ interface StepNavigationProps {
   onNext: () => void
   onSubmit: () => void
   isSubmitting?: boolean
+  checkOnly?: boolean
+  resubmit?: boolean
 }
 
 export function StepNavigation({
@@ -36,39 +38,58 @@ export function StepNavigation({
   onNext,
   onSubmit,
   isSubmitting = false,
+  checkOnly = false,
+  resubmit = false,
 }: StepNavigationProps) {
   const { t } = useTranslation()
   const isFirstStep = currentStep === 0
   const isLastStep = currentStep === totalSteps - 1
 
+  const buttonClass =
+    'h-auto min-h-11 min-w-0 max-w-full shrink scroll-my-3 py-2 leading-snug whitespace-normal wrap-anywhere'
   return (
-    <div className='flex w-full flex-col gap-3 sm:flex-row sm:items-center'>
-      <div className='flex justify-end gap-2 sm:justify-start'>
+    <div className='flex w-full flex-wrap items-center justify-between gap-2'>
+      <div className='flex justify-start gap-2 empty:hidden'>
         {!isFirstStep && (
-          <Button type='button' variant='outline' onClick={onBack}>
+          <Button
+            className={buttonClass}
+            type='button'
+            variant='outline'
+            onClick={onBack}
+            disabled={isSubmitting || checkOnly}
+          >
             {t('Back')}
           </Button>
         )}
       </div>
 
-      <div className='flex flex-1 justify-end gap-2'>
+      <div className='flex min-w-0 flex-[1_1_58%] justify-end gap-2'>
         {!isLastStep && (
-          <Button type='button' onClick={onNext}>
+          <Button className={buttonClass} type='button' onClick={onNext}>
             {t('Next')}
           </Button>
         )}
 
         {isLastStep && (
-          <Button type='button' onClick={onSubmit} disabled={isSubmitting}>
+          <Button
+            className={buttonClass}
+            type='button'
+            onClick={onSubmit}
+            disabled={isSubmitting}
+          >
             {isSubmitting ? (
               <>
                 <Loader2 className='mr-2 size-4 animate-spin' />
-                {t('Initializing…')}
+                {checkOnly ? t('Checking setup status…') : t('Initializing…')}
               </>
             ) : (
               <>
                 <CheckCircle2 className='mr-2 size-4' />
-                {t('Initialize system')}
+                {checkOnly
+                  ? t('Check setup status')
+                  : resubmit
+                    ? t('Confirm and resubmit')
+                    : t('Initialize system')}
               </>
             )}
           </Button>

@@ -216,7 +216,7 @@ export const MENU_ITEMS: MenuDefinition[] = [
     title: '',
     titleKey: 'Platform settings',
     taskSection: 'system',
-    url: '/system-settings/operations/overview',
+    url: '/system-settings',
     activeUrls: ['/system-settings'],
     icon: Settings,
     rootOnly: true,

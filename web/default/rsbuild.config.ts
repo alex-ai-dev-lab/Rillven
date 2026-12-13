@@ -65,6 +65,9 @@ export default defineConfig(({ envMode }) => {
       define: {
         'import.meta.env.VITE_SNOWAPI_DEMO': JSON.stringify(String(isDemo)),
         'import.meta.env.VITE_APP_BASE_PATH': JSON.stringify(basePath),
+        'import.meta.env.VITE_REACT_APP_VERSION': JSON.stringify(
+          env.rawPublicVars.VITE_REACT_APP_VERSION || ''
+        ),
       },
       entry: {
         index: './src/main.tsx',

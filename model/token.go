@@ -317,6 +317,54 @@ func (token *Token) Update() (err error) {
 	return err
 }
 
+// TokenUpdate keeps the existing form binding, but distinguishes explicit zero
+// limits (clear) from omitted or null limits (preserve). Creation still uses Token.
+type TokenUpdate struct {
+	Token
+	RPMLimit         *int `json:"rpm_limit"`
+	TPMLimit         *int `json:"tpm_limit"`
+	ConcurrencyLimit *int `json:"concurrency_limit"`
+}
+
+// UpdateForOwner uses the persisted token for identity and cache invalidation.
+// Never write a previously read quota on a status change, or status on a form edit.
+func (token *Token) UpdateForOwner(form *TokenUpdate, statusOnly bool) (*Token, error) {
+	changes := map[string]any{"status": form.Status}
+	if !statusOnly {
+		changes = map[string]any{
+			"name":                 form.Name,
+			"expired_time":         form.ExpiredTime,
+			"remain_quota":         form.RemainQuota,
+			"unlimited_quota":      form.UnlimitedQuota,
+			"model_limits_enabled": form.ModelLimitsEnabled,
+			"model_limits":         form.ModelLimits,
+			"allow_ips":            form.AllowIps,
+			"group":                form.Group,
+			"cross_group_retry":    form.CrossGroupRetry,
+		}
+		if form.RPMLimit != nil {
+			changes["rpm_limit"] = *form.RPMLimit
+		}
+		if form.TPMLimit != nil {
+			changes["tpm_limit"] = *form.TPMLimit
+		}
+		if form.ConcurrencyLimit != nil {
+			changes["concurrency_limit"] = *form.ConcurrencyLimit
+		}
+	}
+	if err := DB.Model(&Token{}).Where("id = ? AND user_id = ?", token.Id, token.UserId).Updates(changes).Error; err != nil {
+		return nil, err
+	}
+	if common.RedisEnabled && token.Key != "" {
+		if err := cacheDeleteToken(token.Key); err != nil {
+			common.SysLog("failed to invalidate token cache: " + err.Error())
+		}
+	}
+	// A no-op can report zero changed rows. Reload to check existence and
+	// return current usage and limits rather than the pre-update snapshot.
+	return GetTokenByIds(token.Id, token.UserId)
+}
+
 func (token *Token) SelectUpdate() (err error) {
 	defer func() {
 		if shouldUpdateRedis(true, err) {

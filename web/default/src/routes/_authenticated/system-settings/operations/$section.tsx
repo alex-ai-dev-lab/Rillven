@@ -22,17 +22,14 @@ import {
   OPERATIONS_DEFAULT_SECTION,
   OPERATIONS_SECTION_IDS,
 } from '@/features/system-settings/operations/section-registry.tsx'
+import { legacyDestination } from '@/features/system-settings/settings-links'
 
 export const Route = createFileRoute(
   '/_authenticated/system-settings/operations/$section'
 )({
   beforeLoad: ({ params }) => {
-    if (params.section === 'monitoring') {
-      throw redirect({
-        to: '/system-settings/models/$section',
-        params: { section: 'routing-reliability' },
-      })
-    }
+    const to = legacyDestination('operations', params.section)
+    if (to) throw redirect({ to, search: true, hash: true, replace: true })
 
     const validSections = OPERATIONS_SECTION_IDS as unknown as string[]
     if (!validSections.includes(params.section)) {

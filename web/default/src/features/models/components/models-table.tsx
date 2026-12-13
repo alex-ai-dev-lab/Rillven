@@ -16,11 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
+import type { SortingState } from '@tanstack/react-table'
 import { useMediaQuery } from '@/hooks'
+import i18next from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { useAuthStore } from '@/stores/auth-store'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { DataTablePage, useDataTable } from '@/components/data-table'
 import { getModels, searchModels, getVendors } from '../api'
@@ -30,6 +33,7 @@ import {
   getSyncStatusOptions,
 } from '../constants'
 import { modelsQueryKeys, vendorsQueryKeys } from '../lib'
+import { modelOrder, validModelPage } from '../lib/model-list'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useModelsColumns } from './models-columns'
 import { useModels } from './models-provider'
@@ -39,6 +43,8 @@ const route = getRouteApi('/_authenticated/models/$section')
 export function ModelsTable() {
   const { t } = useTranslation()
   const { selectedVendor } = useModels()
+  const sessionVersion = useAuthStore((state) => state.auth.sessionVersion)
+  const [sorting, setSorting] = useState<SortingState>([])
   const isMobile = useMediaQuery('(max-width: 640px)')
 
   // URL state management
@@ -116,37 +122,34 @@ export function ModelsTable() {
     syncFilterValue
   )
 
-  // Fetch models data
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  const { data, isLoading, isFetching } = useQuery({
-    queryKey: modelsQueryKeys.list({
-      keyword: globalFilter,
-      vendor: activeVendorFilter,
-      status: statusFilterValue,
-      sync_official: syncFilterValue,
-      p: pagination.pageIndex + 1,
-      page_size: pagination.pageSize,
-    }),
-    queryFn: async () => {
-      if (shouldSearch) {
-        return searchModels({
-          keyword: globalFilter,
-          vendor: activeVendorFilter,
-          status: statusFilterValue,
-          sync_official: syncFilterValue,
-          p: pagination.pageIndex + 1,
-          page_size: pagination.pageSize,
-        })
+  const pageParams = {
+    p: pagination.pageIndex + 1,
+    page_size: pagination.pageSize,
+    ...modelOrder(sorting),
+  }
+  const params = shouldSearch
+    ? {
+        ...pageParams,
+        keyword: globalFilter,
+        vendor: activeVendorFilter,
+        status: statusFilterValue,
+        sync_official: syncFilterValue,
       }
-      return getModels({
-        p: pagination.pageIndex + 1,
-        page_size: pagination.pageSize,
-      })
+    : pageParams
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
+    queryKey: modelsQueryKeys.list(params),
+    queryFn: async () => {
+      const response = await ('keyword' in params
+        ? searchModels(params)
+        : getModels(params))
+      if (!validModelPage(response))
+        throw new Error(i18next.t('Could not load the model list. Try again.'))
+      return response
     },
   })
 
-  const models = data?.data?.items || []
-  const totalCount = data?.data?.total || 0
+  const models = error ? [] : (data?.data?.items ?? [])
+  const totalCount = data?.data?.total ?? 0
   const vendorCounts = data?.data?.vendor_counts
 
   // Columns configuration
@@ -165,6 +168,14 @@ export function ModelsTable() {
     columnFilters,
     pagination,
     globalFilter,
+    getRowId: (row) => String(row.id),
+    sorting,
+    onSortingChange: (updater) => {
+      const next = typeof updater === 'function' ? updater(sorting) : updater
+      setSorting(next.slice(-1))
+      if (pagination.pageIndex > 0)
+        onPaginationChange({ ...pagination, pageIndex: 0 })
+    },
     enableRowSelection: true,
     onColumnFiltersChange,
     onPaginationChange,
@@ -192,6 +203,8 @@ export function ModelsTable() {
       table={table}
       columns={columns}
       isLoading={isLoading}
+      error={error}
+      onRetry={() => void refetch()}
       isFetching={isFetching}
       emptyTitle={t('No Models Found')}
       emptyDescription={t(
@@ -204,7 +217,7 @@ export function ModelsTable() {
         filters: [
           {
             columnId: 'status',
-            title: t('Status'),
+            title: t('Catalog visibility'),
             options: [...getModelStatusOptions(t)],
             singleSelect: true,
           },
@@ -222,7 +235,14 @@ export function ModelsTable() {
           },
         ],
       }}
-      bulkActions={<DataTableBulkActions table={table} />}
+      bulkActions={
+        !error && (
+          <DataTableBulkActions
+            key={JSON.stringify([sessionVersion, params])}
+            table={table}
+          />
+        )
+      }
     />
   )
 }

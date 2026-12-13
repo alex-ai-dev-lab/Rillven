@@ -16,115 +16,67 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { type TFunction } from 'i18next'
+import type { TFunction } from 'i18next'
+import { LayoutGrid } from 'lucide-react'
+import { SETTINGS_CATEGORIES } from '@/features/system-settings/settings-catalog'
 import {
-  Box,
-  CreditCard,
-  Layout,
-  Settings,
-  Shield,
-  ShieldAlert,
-  Wrench,
-} from 'lucide-react'
-import { useSystemConfigStore } from '@/stores/system-config-store'
-import { getAuthSectionNavItems } from '@/features/system-settings/auth/section-registry.tsx'
-import { getBillingSectionNavItems } from '@/features/system-settings/billing/section-registry.tsx'
-import { getContentSectionNavItems } from '@/features/system-settings/content/section-registry.tsx'
-import {
-  getSystemSettingsAreaOrder,
-  getSystemSettingsSectionOrder,
-  parseSystemSettingsNavigation,
-} from '@/features/system-settings/maintenance/config'
-import { getModelsSectionNavItems } from '@/features/system-settings/models/section-registry.tsx'
-import { getOperationsSectionNavItems } from '@/features/system-settings/operations/section-registry.tsx'
-import { getSecuritySectionNavItems } from '@/features/system-settings/security/section-registry.tsx'
-import { getSiteSectionNavItems } from '@/features/system-settings/site/section-registry.tsx'
+  displayAreas,
+  layout,
+  taskTitles,
+} from '@/features/system-settings/settings-layout'
 import type { NavCollapsible, NavGroup, SidebarView } from '../types'
 
-/**
- * Sidebar nav groups for the System Settings nested view.
- *
- * Kept as a single group because the workspace title in the sidebar
- * header already provides top-level context — the inner group label
- * scopes the items as "administration" actions.
- */
-function getSystemSettingsNavGroups(t: TFunction): NavGroup[] {
-  const navigationConfig = parseSystemSettingsNavigation(
-    useSystemConfigStore.getState().config.systemSettingsNavigation
-  )
-  const areaDefinitions: Record<string, NavCollapsible> = {
-    site: {
-      title: t('Site & Branding'),
-      icon: Settings,
-      items: getSiteSectionNavItems(t),
-    },
-    auth: {
-      title: t('访问与身份'),
-      icon: Shield,
-      items: getAuthSectionNavItems(t),
-    },
-    billing: {
-      title: t('Billing & Payment'),
-      icon: CreditCard,
-      items: getBillingSectionNavItems(t),
-    },
-    models: {
-      title: t('Models & Routing'),
-      icon: Box,
-      items: getModelsSectionNavItems(t),
-    },
-    security: {
-      title: t('安全与风控'),
-      icon: ShieldAlert,
-      items: getSecuritySectionNavItems(t),
-    },
-    content: {
-      title: t('控制台与展示'),
-      icon: Layout,
-      items: getContentSectionNavItems(t),
-    },
-    operations: {
-      title: t('运维与操作'),
-      icon: Wrench,
-      items: getOperationsSectionNavItems(t),
-    },
-  }
-
-  const areaItems = getSystemSettingsAreaOrder(navigationConfig).reduce<
-    NavCollapsible[]
-  >((acc, area) => {
-    if (!navigationConfig.areas[area]?.enabled) return acc
-    const definition = areaDefinitions[area]
-    if (!definition) return acc
-    const sectionOrder = getSystemSettingsSectionOrder(navigationConfig, area)
-    const sectionEnabled = navigationConfig.areas[area]?.sections ?? {}
-    const orderIndex = new Map(
-      sectionOrder.map((section, index) => [section, index])
+function getSystemSettingsNavGroups(
+  t: TFunction,
+  preference?: unknown
+): NavGroup[] {
+  const entries = new Map(
+    SETTINGS_CATEGORIES.flatMap((area) =>
+      area.getItems(t).map((item) => [area.id + '/' + item.id, item] as const)
     )
-    const items = definition.items
-      .filter((item) => {
-        const section = String(item.url).split('/').filter(Boolean).pop()
-        return section ? sectionEnabled[section] !== false : true
-      })
-      .sort((a, b) => {
-        const aSection = String(a.url).split('/').filter(Boolean).pop() ?? ''
-        const bSection = String(b.url).split('/').filter(Boolean).pop() ?? ''
-        return (
-          (orderIndex.get(aSection) ?? Number.MAX_SAFE_INTEGER) -
-          (orderIndex.get(bSection) ?? Number.MAX_SAFE_INTEGER)
-        )
-      })
-    if (items.length > 0) {
-      acc.push({ ...definition, items })
+  )
+  const groups: NavCollapsible[] = displayAreas(
+    [...entries.keys()],
+    preference
+  ).map(({ id, keys }) => {
+    const area = SETTINGS_CATEGORIES.find((x) => x.id === id)!
+    const title =
+      preference === undefined
+        ? layout[id as keyof typeof layout]?.title
+        : area.titleEn
+    return {
+      id: 'settings-' + id,
+      title: t(title ?? area.titleEn),
+      icon: area.icon,
+      items: keys.map((key) => {
+        const item = entries.get(key)!
+        return {
+          title: taskTitles[key] ? t(taskTitles[key]) : item.title,
+          url: item.url,
+          keywords: [
+            item.title,
+            item.titleKey,
+            ...item.keywords.filter(
+              (x) => key !== 'models/overview' || x !== '模型管理'
+            ),
+          ],
+        }
+      }),
     }
-    return acc
-  }, [])
-
+  })
   return [
     {
       id: 'system-administration',
       title: t('System Administration'),
-      items: areaItems,
+      items: [
+        {
+          id: 'settings',
+          title: t('All settings'),
+          icon: LayoutGrid,
+          url: '/system-settings',
+        },
+        ...groups,
+      ],
     },
   ]
 }

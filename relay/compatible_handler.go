@@ -129,15 +129,11 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
-		if common.DebugEnabled {
-			if debugBytes, bErr := storage.Bytes(); bErr == nil {
-				logger.LogDebug(c, "requestBody: %s", debugBytes)
-			}
-		}
 		rawBody, err := storage.Bytes()
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
 		}
+		logger.LogDebug(c, "text passthrough source bytes: %d", len(rawBody))
 		jsonData, err := rewriteResponsesPassThroughModel(rawBody, info.UpstreamModelName)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
@@ -225,7 +221,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		}
 
 		info.RecordUpstreamJSONModel(jsonData)
-		logger.LogDebug(c, "text request body: %s", jsonData)
+		logger.LogDebug(c, "text request JSON bytes: %d", len(jsonData))
 
 		body, size, getBody, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 		if err != nil {

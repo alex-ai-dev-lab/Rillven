@@ -29,27 +29,12 @@ import {
 } from 'lucide-react'
 import { getAuthSectionCatalogItems } from './auth/section-registry'
 import { getBillingSectionCatalogItems } from './billing/section-registry'
-import { getContentSectionNavItems } from './content/section-registry'
+import { getContentSectionCatalogItems } from './content/section-registry'
 import { getModelsSectionCatalogItems } from './models/section-registry'
 import { getOperationsSectionCatalogItems } from './operations/section-registry'
 import { getSecuritySectionCatalogItems } from './security/section-registry'
 import { getSiteSectionCatalogItems } from './site/section-registry'
 import type { SectionCatalogItem } from './utils/section-registry'
-
-
-function getContentSectionCatalogItems(t: TFunction): SectionCatalogItem[] {
-  return getContentSectionNavItems(t).map((item) => {
-    const id = item.url.split('/').filter(Boolean).at(-1) ?? item.url
-    return {
-      id,
-      title: item.title,
-      titleKey: item.title,
-      description: undefined,
-      keywords: [],
-      url: item.url,
-    }
-  })
-}
 
 export type SettingsCategoryId =
   | 'site'

@@ -86,6 +86,8 @@ export interface PrefillGroup {
  * Get models list parameters
  */
 export interface GetModelsParams {
+  sort_by?: 'id' | 'model_name' | 'created_time' | 'updated_time'
+  sort_order?: 'asc' | 'desc'
   p?: number
   page_size?: number
   vendor?: string // vendor ID to filter by
@@ -96,13 +98,8 @@ export interface GetModelsParams {
 /**
  * Search models parameters
  */
-export interface SearchModelsParams {
+export interface SearchModelsParams extends GetModelsParams {
   keyword?: string
-  vendor?: string // vendor ID to filter by
-  status?: string // filter by status
-  sync_official?: string // filter by sync_official status
-  p?: number
-  page_size?: number
 }
 
 /**

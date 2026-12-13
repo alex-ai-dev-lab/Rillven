@@ -842,7 +842,7 @@ export const ModelRatioVisualEditor = memo(
               preActions={
                 <Button onClick={handleAdd}>
                   <Plus data-icon='inline-start' />
-                  {t('Add model')}
+                  {t('Add price')}
                 </Button>
               }
             />
@@ -851,7 +851,7 @@ export const ModelRatioVisualEditor = memo(
               <div className='text-muted-foreground rounded-lg border border-dashed p-8 text-center'>
                 {table.getState().globalFilter
                   ? t('No models match your search')
-                  : t('No models configured. Use Add model to get started.')}
+                  : t('No prices configured. Use Add price to get started.')}
               </div>
             ) : (
               <div className='overflow-hidden rounded-md border'>
@@ -935,7 +935,7 @@ export const ModelRatioVisualEditor = memo(
                 </p>
                 <Button variant='outline' onClick={handleAdd}>
                   <Plus data-icon='inline-start' />
-                  {t('Add model')}
+                  {t('Add price')}
                 </Button>
               </div>
             )}

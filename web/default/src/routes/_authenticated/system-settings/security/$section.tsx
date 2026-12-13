@@ -22,11 +22,15 @@ import {
   SECURITY_DEFAULT_SECTION,
   SECURITY_SECTION_IDS,
 } from '@/features/system-settings/security/section-registry.tsx'
+import { legacyDestination } from '@/features/system-settings/settings-links'
 
 export const Route = createFileRoute(
   '/_authenticated/system-settings/security/$section'
 )({
   beforeLoad: ({ params }) => {
+    const to = legacyDestination('security', params.section)
+    if (to) throw redirect({ to, search: true, hash: true, replace: true })
+
     const validSections = SECURITY_SECTION_IDS as unknown as string[]
     if (!validSections.includes(params.section)) {
       throw redirect({

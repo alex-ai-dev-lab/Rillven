@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMemo, useState, type ReactNode } from 'react'
 import { useParams } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { Button } from '@/components/ui/button'
 import { SectionPageLayout } from '@/components/layout'
 import { useSystemOptions, getOptionValue } from '../hooks/use-system-options'
 import type { SystemOption } from '../types'
@@ -51,6 +52,7 @@ type SettingsPageProps<
 
 type SettingsPageFrameProps = {
   title: ReactNode
+  notice?: ReactNode
   children: ReactNode
 }
 
@@ -66,24 +68,25 @@ function SettingsPageFrame(props: SettingsPageFrameProps) {
       actionsContainerReady={actionsContainer !== null}
       titleStatusContainer={titleStatusContainer}
     >
-      <SectionPageLayout>
+      <SectionPageLayout settingsWorkspace>
         <SectionPageLayout.Title>
-          <span className='inline-flex max-w-full min-w-0 items-center gap-2 align-middle'>
-            <span className='truncate'>{props.title}</span>
+          <span className='inline-flex max-w-full min-w-0 flex-wrap items-center gap-2 align-middle'>
+            <span className='min-w-0 wrap-anywhere'>{props.title}</span>
             <span
               ref={setTitleStatusContainer}
-              className='inline-flex min-w-0 shrink-0 items-center'
+              className='inline-flex max-w-full min-w-0 items-center empty:hidden'
             />
           </span>
         </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <div
             ref={setActionsContainer}
-            className='flex flex-wrap items-center justify-end gap-2'
+            className='flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2'
           />
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div className='flex h-full min-h-0 w-full flex-col gap-4'>
+          <div className='flex w-full min-w-0 flex-col gap-4'>
+            {props.notice}
             {props.children}
           </div>
         </SectionPageLayout.Content>
@@ -101,6 +104,7 @@ export function SettingsPage<
   TSectionId extends string,
   TExtraArgs extends unknown[] = [],
 >({
+  categoryId,
   routePath,
   defaultSettings,
   defaultSection,
@@ -111,41 +115,99 @@ export function SettingsPage<
   resolveSettings,
 }: SettingsPageProps<TSettings, TSectionId, TExtraArgs>) {
   const { t } = useTranslation()
-  const { data, isLoading } = useSystemOptions()
+  const query = useSystemOptions()
+  const options = query.data?.data
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const params = useParams({ from: routePath as any })
   const activeSection = (params?.section ?? defaultSection) as TSectionId
   const sectionMeta = getSectionMeta(activeSection)
 
-  const settings = useMemo(() => {
-    const baseSettings = getOptionValue(
-      data?.data,
-      defaultSettings
-    ) as TSettings
-    return resolveSettings
-      ? resolveSettings(baseSettings, data?.data)
-      : baseSettings
-  }, [data?.data, defaultSettings, resolveSettings])
+  // These two forms compare writes against their initial server values.
+  const guardRead =
+    (categoryId === 'site' && activeSection === 'system-info') ||
+    (categoryId === 'operations' && activeSection === 'behavior')
 
-  if (isLoading) {
-    return (
-      <SettingsPageFrame title={t(sectionMeta.titleKey)}>
-        <div className='text-muted-foreground flex min-h-40 items-center justify-center text-sm'>
-          {t(loadingMessage)}
-        </div>
-      </SettingsPageFrame>
+  const settings = useMemo(() => {
+    if (
+      guardRead &&
+      (query.isPlaceholderData ||
+        query.data?.success !== true ||
+        !Array.isArray(options) ||
+        !options.every(
+          (option) =>
+            typeof option?.key === 'string' && typeof option.value === 'string'
+        ))
     )
+      return null
+
+    const base = getOptionValue(options, defaultSettings) as TSettings
+    return resolveSettings ? resolveSettings(base, options) : base
+  }, [
+    guardRead,
+    query.isPlaceholderData,
+    query.data?.success,
+    options,
+    defaultSettings,
+    resolveSettings,
+  ])
+
+  const loading = !guardRead && query.isLoading
+  let message: string | undefined
+  let retry = false
+  if (loading) {
+    message = t(loadingMessage)
+  } else if (guardRead) {
+    if (!query.isEnabled) {
+      if (!settings) message = t('Settings have not been requested yet.')
+    } else if (query.fetchStatus === 'paused') {
+      message = t('Waiting for a network connection.')
+    } else if (query.isFetching) {
+      if (!settings) message = t(loadingMessage)
+      else if (query.isError) message = t('Refreshing...')
+    } else if (!settings || query.isError) {
+      message = settings
+        ? t('Could not refresh settings.')
+        : t('Could not load settings.')
+      retry = true
+    }
   }
 
-  const sectionContent = getSectionContent(
-    activeSection,
-    settings,
-    ...((extraArgs ?? []) as TExtraArgs)
-  )
-
+  // Keep the form in the same React slot when a background refresh fails.
   return (
-    <SettingsPageFrame title={t(sectionMeta.titleKey)}>
-      {sectionContent}
+    <SettingsPageFrame
+      title={t(sectionMeta.titleKey)}
+      notice={
+        message && (
+          <div
+            className={
+              settings && !loading
+                ? 'flex flex-wrap items-center gap-3 text-sm'
+                : 'flex min-h-40 flex-col items-center justify-center gap-3 text-sm'
+            }
+          >
+            <span className='text-muted-foreground' role='status'>
+              {message}
+            </span>
+            {retry && (
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() => void query.refetch({ cancelRefetch: false })}
+              >
+                {t('Retry')}
+              </Button>
+            )}
+          </div>
+        )
+      }
+    >
+      {!loading &&
+        settings &&
+        getSectionContent(
+          activeSection,
+          settings,
+          ...((extraArgs ?? []) as TExtraArgs)
+        )}
     </SettingsPageFrame>
   )
 }
